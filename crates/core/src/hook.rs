@@ -1,5 +1,5 @@
 //! The `.aip-cli.toml` marker, a direnv-style trust store, and pure decision
-//! helpers kept for doctor/compat. Auto-on-cd is disabled; use `aip-cli enable`.
+//! helpers kept for doctor/compat. Auto-on-cd is disabled; use `aip enable`.
 
 use crate::config::{config_dir, MARKER_NAME};
 use crate::mode_apply::Target;

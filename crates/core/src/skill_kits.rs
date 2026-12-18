@@ -1,8 +1,8 @@
 //! Official skill kits: Android (Android CLI), Flutter and Dart (`npx skills`).
 //!
-//! `aip-cli setup <kit>` installs (or updates) the kit's tooling, installs all
+//! `aip setup <kit>` installs (or updates) the kit's tooling, installs all
 //! its skills globally and into the current project, and records the kit plus
-//! that project in `~/.aip-cli/kits.toml`. `aip-cli refresh` re-runs the same
+//! that project in `~/.aip-cli/kits.toml`. `aip refresh` re-runs the same
 //! installs for every recorded kit and project so they track upstream.
 
 use crate::android_cli;

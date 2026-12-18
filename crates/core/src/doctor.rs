@@ -281,7 +281,7 @@ const OFF: &str = "–";
 /// Render the report to the text the user sees.
 pub fn render(r: &DoctorReport) -> String {
     let mut out = String::new();
-    out.push_str("aip-cli doctor\n");
+    out.push_str("aip doctor\n");
 
     render_project(r, &mut out);
     render_store(r, &mut out);
@@ -296,7 +296,7 @@ fn render_project(r: &DoctorReport, out: &mut String) {
     match &p.marker {
         None => {
             out.push_str(&format!(
-                "  {OFF} no .aip-cli.toml marker in scope (run `aip-cli mode <mode>`)\n"
+                "  {OFF} no .aip-cli.toml marker in scope (run `aip mode <mode>`)\n"
             ));
             return;
         }
@@ -327,10 +327,7 @@ fn render_project(r: &DoctorReport, out: &mut String) {
     let (icon, trust) = if p.trusted {
         (OK, "trusted")
     } else {
-        (
-            WARN,
-            "untrusted — re-run `aip-cli mode` to trust the marker",
-        )
+        (WARN, "untrusted — re-run `aip mode` to trust the marker")
     };
     out.push_str(&format!("  {icon} trust: {trust}\n"));
 
@@ -338,10 +335,7 @@ fn render_project(r: &DoctorReport, out: &mut String) {
         let (icon, state) = if p.active {
             (OK, "active (mode applied)")
         } else {
-            (
-                WARN,
-                "pending (mode not yet applied — run `aip-cli enable`)",
-            )
+            (WARN, "pending (mode not yet applied — run `aip enable`)")
         };
         out.push_str(&format!("  {icon} state: {state}\n"));
 
@@ -352,7 +346,7 @@ fn render_project(r: &DoctorReport, out: &mut String) {
         }
         if !r.wants_missing_from_store.is_empty() {
             out.push_str(&format!(
-                "  {WARN} not in store: {} (ingest them, then `aip-cli setup`)\n",
+                "  {WARN} not in store: {} (ingest them, then `aip setup`)\n",
                 r.wants_missing_from_store.join(", ")
             ));
         }
@@ -366,7 +360,7 @@ fn render_store(r: &DoctorReport, out: &mut String) {
     ));
     if r.store.is_empty() {
         out.push_str(&format!(
-            "  {OFF} empty (ingest with `aip-cli setup <folder-or-git-url>`)\n"
+            "  {OFF} empty (ingest with `aip setup <folder-or-git-url>`)\n"
         ));
         return;
     }

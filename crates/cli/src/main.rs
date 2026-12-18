@@ -1,4 +1,4 @@
-//! `aip-cli` — install and switch Claude Code / Grok plugins.
+//! `aip` — install and switch Claude Code / Grok plugins.
 //!
 //! This binary is intentionally thin: argument parsing and I/O only. All logic
 //! lives in `aip_core` so it can be unit-tested without side effects.
@@ -35,7 +35,7 @@ use aip_core::store;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "aip-cli",
+    name = "aip",
     version,
     about = "Install and switch Claude Code / Codex / Grok / Pi plugins per folder.",
     after_help = "Run with no command to refresh every installed plugin (except .aip-removed) from its last source."
@@ -63,6 +63,7 @@ enum Command {
     /// `android`, `flutter`, or `dart` instead installs that official skill kit
     /// (Android CLI / `npx skills`) globally and into the current project;
     /// `refresh` keeps it updated. Use `./android` for a folder named android.
+    #[command(visible_alias = "s")]
     Setup {
         /// Local folder, git URL, or kit (`android`, `flutter`, `dart`).
         #[arg(value_name = "SOURCE")]
@@ -74,8 +75,9 @@ enum Command {
     /// Enable every store plugin (except `.aip-removed`), or only the named ones.
     ///
     /// Applies the set to every installed AI agent, then writes a
-    /// `.aip-cli.toml` marker so you can re-apply later with `aip-cli enable`.
+    /// `.aip-cli.toml` marker so you can re-apply later with `aip enable`.
     /// Pass `--no-save` for a one-off apply that writes no marker.
+    #[command(visible_alias = "m")]
     Mode {
         /// Plugin selectors (names or 1-based numbers). Omit to enable all store plugins.
         selectors: Vec<String>,
@@ -94,12 +96,14 @@ enum Command {
     ///
     /// Looks up the nearest marker from DIR (default: cwd), then enables that
     /// mode on the installed agents. Does nothing on `cd` — you run this by hand.
+    #[command(visible_alias = "e")]
     Enable {
         /// Folder to resolve the marker from (defaults to the current directory).
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
     /// List numbered selectable plugins, or the store inventory with `--plugins`.
+    #[command(visible_aliases = ["l", "ls"])]
     List {
         /// List the plugins held in the .aip-cli store (versions and [removed]).
         #[arg(long)]
@@ -110,6 +114,7 @@ enum Command {
     /// Reports the active marker/mode for the folder, the plugins held in the
     /// store, and which plugins each installed agent (claude, grok, pi) has
     /// enabled — flagging drift, untrusted markers, and plugins missing from the store.
+    #[command(visible_alias = "d")]
     Doctor {
         /// Folder to diagnose (defaults to the current directory).
         #[arg(long, default_value = ".")]
@@ -122,6 +127,7 @@ enum Command {
     /// present, source). Writes a gitignored `.aip-removed` in each plugin
     /// folder so a later `setup` will not reinstall them. Does not delete
     /// plugins from the aip-cli store.
+    #[command(visible_alias = "rm")]
     Remove {
         /// Plugin names, store directory names, or name@marketplace.
         /// Omit for an interactive picker.
@@ -129,11 +135,12 @@ enum Command {
     },
     /// Recopy plugins from the folder/URL they were last ingested from.
     ///
-    /// Omit names to refresh every installed plugin (same as a bare `aip-cli`).
+    /// Omit names to refresh every installed plugin (same as a bare `aip`).
     /// Skips `.aip-removed`. Simpler than `setup <folder>`: recopies store slots
     /// and refreshes Claude/Codex/Grok. Does not run `make prepare`.
     /// Also updates skill kits from `setup android|flutter|dart` (global and
     /// every project they were set up in).
+    #[command(visible_alias = "r")]
     Refresh {
         /// Plugin or kit names. Omit to refresh every installed (non-removed)
         /// plugin and every set-up kit.
@@ -232,7 +239,7 @@ fn cmd_setup(repo: Option<PathBuf>, source: Option<String>, verbose: bool) -> Re
         return Err(anyhow!("no plugins found under {root:?}"));
     }
     // --repo without a SOURCE: remember each plugin's source-repo path so a
-    // later bare `aip-cli` can recopy from there. SOURCE ingest already recorded.
+    // later bare `aip` can recopy from there. SOURCE ingest already recorded.
     if vendor && !had_source {
         let pairs: Vec<(String, String)> = plugins
             .iter()
@@ -382,7 +389,7 @@ fn cmd_mode(
 fn cmd_enable(dir: PathBuf, verbose: bool) -> Result<()> {
     let here = canonicalize_dir(&dir)?;
     let marker_path = find_marker(&here).ok_or_else(|| {
-        anyhow!("no {MARKER_NAME} found above {here:?}\n  pick a mode first: aip-cli mode <name>")
+        anyhow!("no {MARKER_NAME} found above {here:?}\n  pick a mode first: aip mode <name>")
     })?;
     let text = std::fs::read_to_string(&marker_path)
         .with_context(|| format!("reading {}", marker_path.display()))?;
@@ -505,7 +512,7 @@ fn apply_selector(selector: &str, targets: &[Target], verbose: bool) -> Result<(
     Ok(())
 }
 
-/// Write a `.aip-cli.toml` marker for `selector` in `dir` so `aip-cli enable`
+/// Write a `.aip-cli.toml` marker for `selector` in `dir` so `aip enable`
 /// can re-apply later. Overwrites any existing marker: the user just ran
 /// `mode`, so the folder's recorded mode follows that choice.
 fn persist_marker(selector: &str, only: Option<String>, dir: PathBuf) -> Result<()> {
@@ -530,7 +537,7 @@ fn persist_marker(selector: &str, only: Option<String>, dir: PathBuf) -> Result<
     store.allow(&marker.to_string_lossy(), &content_hash(&body));
     store.save()?;
     println!(
-        "✓ saved {} — re-apply later with: aip-cli enable",
+        "✓ saved {} — re-apply later with: aip enable",
         marker.display()
     );
     Ok(())
@@ -673,7 +680,7 @@ fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
     if plugins.is_empty() || (!names.is_empty() && plugin_names.is_empty()) {
         if plugins.is_empty() && kit_names.is_empty() {
             println!("(no plugins in {})", store_root.display());
-            println!("  ingest some with: aip-cli setup <folder-or-git-url>");
+            println!("  ingest some with: aip setup <folder-or-git-url>");
         }
         return if kits_ok {
             Ok(())
@@ -693,7 +700,7 @@ fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
     let mut any = false;
     for name in &names {
         if origins::resolve_origin(name, &store_root, &cwd).is_none() {
-            println!("  – {name}: no last source (run `aip-cli setup <folder>` once)");
+            println!("  – {name}: no last source (run `aip setup <folder>` once)");
             continue;
         }
         any = true;
@@ -718,7 +725,7 @@ fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
             .all(|n| plugins.iter().any(|p| &p.dir_name == n))
     {
         println!(
-            "(no last source recorded — run `aip-cli setup <folder>` once, or run from the plugins repo)"
+            "(no last source recorded — run `aip setup <folder>` once, or run from the plugins repo)"
         );
     }
     if failed {
@@ -733,7 +740,7 @@ fn cmd_list_plugins() -> Result<()> {
     let dirs: Vec<PathBuf> = store::read_plugin_dirs(&root);
     if dirs.is_empty() {
         println!("(no plugins in {})", root.display());
-        println!("  ingest some with: aip-cli setup <folder-or-git-url>");
+        println!("  ingest some with: aip setup <folder-or-git-url>");
         return Ok(());
     }
     println!("plugins in {}:", root.display());
@@ -910,7 +917,7 @@ mod tests {
 
     #[test]
     fn remove_parses_name() {
-        let cli = Cli::try_parse_from(["aip-cli", "remove", "flutter"]).unwrap();
+        let cli = Cli::try_parse_from(["aip", "remove", "flutter"]).unwrap();
         match cli.command {
             Some(Command::Remove { names }) => assert_eq!(names, ["flutter"]),
             _ => panic!("expected Remove"),
@@ -919,7 +926,7 @@ mod tests {
 
     #[test]
     fn remove_parses_qualified_name() {
-        let cli = Cli::try_parse_from(["aip-cli", "remove", "foo@bar"]).unwrap();
+        let cli = Cli::try_parse_from(["aip", "remove", "foo@bar"]).unwrap();
         match cli.command {
             Some(Command::Remove { names }) => assert_eq!(names, ["foo@bar"]),
             _ => panic!("expected Remove"),
@@ -928,7 +935,7 @@ mod tests {
 
     #[test]
     fn remove_parses_multiple_names() {
-        let cli = Cli::try_parse_from(["aip-cli", "remove", "flutter", "frontend"]).unwrap();
+        let cli = Cli::try_parse_from(["aip", "remove", "flutter", "frontend"]).unwrap();
         match cli.command {
             Some(Command::Remove { names }) => assert_eq!(names, ["flutter", "frontend"]),
             _ => panic!("expected Remove"),
@@ -937,7 +944,7 @@ mod tests {
 
     #[test]
     fn remove_parses_without_names() {
-        let cli = Cli::try_parse_from(["aip-cli", "remove"]).unwrap();
+        let cli = Cli::try_parse_from(["aip", "remove"]).unwrap();
         match cli.command {
             Some(Command::Remove { names }) => assert!(names.is_empty()),
             _ => panic!("expected Remove"),
@@ -946,13 +953,13 @@ mod tests {
 
     #[test]
     fn no_command_parses_as_home() {
-        let cli = Cli::try_parse_from(["aip-cli"]).unwrap();
+        let cli = Cli::try_parse_from(["aip"]).unwrap();
         assert!(cli.command.is_none());
     }
 
     #[test]
     fn refresh_parses_names() {
-        let cli = Cli::try_parse_from(["aip-cli", "refresh", "frontend", "flutter"]).unwrap();
+        let cli = Cli::try_parse_from(["aip", "refresh", "frontend", "flutter"]).unwrap();
         match cli.command {
             Some(Command::Refresh { names }) => assert_eq!(names, ["frontend", "flutter"]),
             _ => panic!("expected Refresh"),
@@ -962,7 +969,7 @@ mod tests {
     #[test]
     fn setup_parses_kit_names() {
         for kit in ["android", "flutter", "dart"] {
-            let cli = Cli::try_parse_from(["aip-cli", "setup", kit]).unwrap();
+            let cli = Cli::try_parse_from(["aip", "setup", kit]).unwrap();
             match cli.command {
                 Some(Command::Setup { source, .. }) => {
                     assert_eq!(source.as_deref().and_then(Kit::parse), Kit::parse(kit))
@@ -975,7 +982,7 @@ mod tests {
 
     #[test]
     fn refresh_parses_without_names() {
-        let cli = Cli::try_parse_from(["aip-cli", "refresh"]).unwrap();
+        let cli = Cli::try_parse_from(["aip", "refresh"]).unwrap();
         match cli.command {
             Some(Command::Refresh { names }) => assert!(names.is_empty()),
             _ => panic!("expected Refresh"),
@@ -984,7 +991,7 @@ mod tests {
 
     #[test]
     fn top_level_help_mentions_refresh() {
-        let err = Cli::try_parse_from(["aip-cli", "--help"]).unwrap_err();
+        let err = Cli::try_parse_from(["aip", "--help"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::DisplayHelp);
         let text = err.render().to_string();
         assert!(text.contains("no command"), "{text}");
@@ -993,7 +1000,7 @@ mod tests {
 
     #[test]
     fn mode_parses_plugin_selectors() {
-        let cli = Cli::try_parse_from(["aip-cli", "mode", "apple", "backend-go"]).unwrap();
+        let cli = Cli::try_parse_from(["aip", "mode", "apple", "backend-go"]).unwrap();
         match cli.command {
             Some(Command::Mode { selectors, .. }) => {
                 assert_eq!(selectors, ["apple", "backend-go"]);
@@ -1004,7 +1011,7 @@ mod tests {
 
     #[test]
     fn mode_without_selectors_means_enable_all() {
-        let cli = Cli::try_parse_from(["aip-cli", "mode"]).unwrap();
+        let cli = Cli::try_parse_from(["aip", "mode"]).unwrap();
         match cli.command {
             Some(Command::Mode { selectors, .. }) => assert!(selectors.is_empty()),
             _ => panic!("expected Mode"),
@@ -1013,7 +1020,7 @@ mod tests {
 
     #[test]
     fn list_help_describes_plugins_not_facet_modes() {
-        let err = Cli::try_parse_from(["aip-cli", "list", "--help"]).unwrap_err();
+        let err = Cli::try_parse_from(["aip", "list", "--help"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::DisplayHelp);
         let text = err.render().to_string();
         assert!(text.contains("plugin"), "{text}");
@@ -1023,7 +1030,7 @@ mod tests {
 
     #[test]
     fn mode_help_describes_plugin_selectors() {
-        let err = Cli::try_parse_from(["aip-cli", "mode", "--help"]).unwrap_err();
+        let err = Cli::try_parse_from(["aip", "mode", "--help"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::DisplayHelp);
         let text = err.render().to_string();
         assert!(text.contains("plugin"), "{text}");
@@ -1035,7 +1042,7 @@ mod tests {
 
     #[test]
     fn setup_help_mentions_url_plugins_and_refresh() {
-        let err = Cli::try_parse_from(["aip-cli", "setup", "--help"]).unwrap_err();
+        let err = Cli::try_parse_from(["aip", "setup", "--help"]).unwrap_err();
         let text = err.render().to_string();
         assert!(text.contains("git URL"), "{text}");
         assert!(text.contains("without a Makefile"), "{text}");
@@ -1043,13 +1050,31 @@ mod tests {
     }
 
     #[test]
+    fn short_aliases_parse() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().command;
+        assert!(matches!(
+            parse(&["aip", "s", "dart"]),
+            Some(Command::Setup { .. })
+        ));
+        assert!(matches!(parse(&["aip", "m"]), Some(Command::Mode { .. })));
+        assert!(matches!(parse(&["aip", "e"]), Some(Command::Enable { .. })));
+        assert!(matches!(parse(&["aip", "l"]), Some(Command::List { .. })));
+        assert!(matches!(parse(&["aip", "ls"]), Some(Command::List { .. })));
+        assert!(matches!(parse(&["aip", "d"]), Some(Command::Doctor { .. })));
+        assert!(matches!(
+            parse(&["aip", "rm", "x"]),
+            Some(Command::Remove { .. })
+        ));
+        assert!(matches!(
+            parse(&["aip", "r"]),
+            Some(Command::Refresh { .. })
+        ));
+    }
+
+    #[test]
     fn setup_parses_git_url_source() {
-        let cli = Cli::try_parse_from([
-            "aip-cli",
-            "setup",
-            "https://github.com/zooperfun/turtleneck",
-        ])
-        .unwrap();
+        let cli = Cli::try_parse_from(["aip", "setup", "https://github.com/zooperfun/turtleneck"])
+            .unwrap();
         match cli.command {
             Some(Command::Setup { source, .. }) => {
                 assert_eq!(
@@ -1072,7 +1097,7 @@ mod tests {
 
     #[test]
     fn remove_help_names_hosts_and_keeps_store() {
-        let err = Cli::try_parse_from(["aip-cli", "remove", "--help"]).unwrap_err();
+        let err = Cli::try_parse_from(["aip", "remove", "--help"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::DisplayHelp);
         let text = err.render().to_string();
         assert!(text.contains("Claude"), "{text}");

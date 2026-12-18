@@ -1,4 +1,4 @@
-//! Local skip marker written by `aip-cli remove`.
+//! Local skip marker written by `aip remove`.
 //!
 //! A gitignored `.aip-removed` in a plugin folder tells `setup` / ingest not
 //! to reinstall that plugin. Delete the file to allow setup again.
@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 /// File name written into a plugin directory to skip later setup.
 pub const REMOVED_MARKER: &str = ".aip-removed";
 
-const MARKER_BODY: &str = "# Delete this file to allow `aip-cli setup` to reinstall this plugin.\n";
+const MARKER_BODY: &str = "# Delete this file to allow `aip setup` to reinstall this plugin.\n";
 
 /// Path of the skip marker inside `dir`.
 pub fn marker_path(dir: &Path) -> PathBuf {
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(path, tmp.path().join(REMOVED_MARKER));
         assert!(is_removed(tmp.path()));
         let body = fs::read_to_string(&path).unwrap();
-        assert!(body.contains("aip-cli setup"), "{body}");
+        assert!(body.contains("aip setup"), "{body}");
     }
 
     #[test]

@@ -5,10 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "aip-cli: install and switch Claude Code / Grok plugins per folder (manual enable)."
+description = "aip: install and switch Claude Code / Grok plugins per folder (manual enable)."
 
 [[bin]]
-name = "aip-cli"
+name = "aip"
 path = "src/main.rs"
 
 [dependencies]

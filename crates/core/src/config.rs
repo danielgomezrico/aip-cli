@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-/// Name of the per-directory marker that records the mode for `aip-cli enable`.
+/// Name of the per-directory marker that records the mode for `aip enable`.
 pub const MARKER_NAME: &str = ".aip-cli.toml";
 
 /// The per-user config dir (platform-specific): `~/.config/aip-cli` on

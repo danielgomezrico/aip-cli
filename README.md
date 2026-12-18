@@ -18,8 +18,8 @@ aip-cli keeps everything installed but only activates what you explicitly enable
 
 ## How it works
 
-- Put a `.aip-cli.toml` in a project folder (or let `aip-cli mode` write one).
-- Run `aip-cli enable` to apply those plugins: `claude`/`grok plugin enable|disable`, and `pi install|remove` for the right set.
+- Put a `.aip-cli.toml` in a project folder (or let `aip mode` write one).
+- Run `aip enable` to apply those plugins: `claude`/`grok plugin enable|disable`, and `pi install|remove` for the right set.
 - Nothing runs on `cd`. Plugins only change when you run `mode` or `enable`.
 - Codex gets a private stage for each plugin. An explicit `.codex-plugin/plugin.json` stays byte-for-byte. Otherwise, aip-cli converts the Claude manifest and declares conventional skills, hooks, and MCP components. Claude `agents/*.md` become native `~/.codex/agents/*.toml` files with Codex model/effort settings and required instructions. Refresh and removal replace only aip-cli-owned agent files. Source plugins stay unchanged.
 
@@ -35,33 +35,33 @@ git clone https://github.com/dan/aip-cli.git && cd aip-cli && make install
 
 ```bash
 # ingest every plugin (skips .aip-removed), install on Claude / Codex / Pi
-aip-cli setup ~/projects/claude/plugins
+aip setup ~/projects/claude/plugins
 
 # third-party plugin from a git URL (no Makefile needed): clone into the
 # store, install on Claude / Codex / Grok / Pi; refresh re-clones it
-aip-cli setup https://github.com/zooperfun/turtleneck
+aip setup https://github.com/zooperfun/turtleneck
 
 # enable every store plugin (except .aip-removed) on this folder
-aip-cli mode
+aip mode
 
 # later: re-apply this folder's saved set
-aip-cli enable
+aip enable
 
 # recopy every installed plugin from last source
-aip-cli refresh
+aip refresh
 ```
 
 ## Official skill kits
 
 ```bash
-aip-cli setup android   # Android CLI: install/update, then `android skills add --all`
-aip-cli setup flutter   # npx skills add flutter/agent-plugins
-aip-cli setup dart      # npx skills add dart-lang/skills
+aip setup android   # Android CLI: install/update, then `android skills add --all`
+aip setup flutter   # npx skills add flutter/agent-plugins
+aip setup dart      # npx skills add dart-lang/skills
 ```
 
-Each installs every official skill globally and into the current project (repo root), for the detected agents (Claude, Codex, Pi, Grok). The Android CLI is installed with Google's per-user script when missing. Kits and projects are recorded in `~/.aip-cli/kits.toml`; `aip-cli refresh` (or bare `aip-cli`) reinstalls them at the latest version. `refresh android` refreshes just that kit. Use `setup ./android` for a folder named `android`.
+Each installs every official skill globally and into the current project (repo root), for the detected agents (Claude, Codex, Pi, Grok). The Android CLI is installed with Google's per-user script when missing. Kits and projects are recorded in `~/.aip-cli/kits.toml`; `aip refresh` (or bare `aip`) reinstalls them at the latest version. `refresh android` refreshes just that kit. Use `setup ./android` for a folder named `android`.
 
-`aip-cli mode` with no names enables every store plugin that is not `.aip-removed`.
+`aip mode` with no names enables every store plugin that is not `.aip-removed`.
 Pass names to enable only those. Writes `.aip-cli.toml` unless `--no-save`.
 
 ## Marker file
@@ -73,13 +73,27 @@ mode = "apple backend-go"
 
 Old markers that store keys such as `mobile` or `minimal` break (unknown mode).
 
-See `aip-cli --help` for `mode`, `enable`, `setup`, `list`, and more.
+See `aip --help` for `mode`, `enable`, `setup`, `list`, and more.
+
+## Short aliases
+
+| Command   | Alias     |
+| --------- | --------- |
+| `setup`   | `s`       |
+| `mode`    | `m`       |
+| `enable`  | `e`       |
+| `list`    | `l`, `ls` |
+| `doctor`  | `d`       |
+| `refresh` | `r`       |
+| `remove`  | `rm`      |
+
+e.g. `aip s dart`, `aip r`, `aip rm foo`.
 
 ## Doctor
 
 ```bash
-aip-cli doctor          # this folder
-aip-cli doctor --dir X  # another folder
+aip doctor          # this folder
+aip doctor --dir X  # another folder
 ```
 
 A read-only health check, all in one shot:

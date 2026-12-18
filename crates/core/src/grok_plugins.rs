@@ -1,4 +1,4 @@
-//! Our own abstraction over the Grok plugin CLI, so `aip-cli setup` can make
+//! Our own abstraction over the Grok plugin CLI, so `aip setup` can make
 //! grok serve the store's latest code only — mirroring [`crate::claude_plugins`].
 //!
 //! Grok does not replace a plugin on re-install: `grok plugin install <path>

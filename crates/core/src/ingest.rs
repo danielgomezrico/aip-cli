@@ -226,7 +226,7 @@ pub fn refresh_from_origin<R: CommandRunner + ?Sized>(
     let source = origins::resolve_origin(dir_name, plugins_root, cwd).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!("no source recorded for {dir_name}; run aip-cli setup <folder> to remember it"),
+            format!("no source recorded for {dir_name}; run aip setup <folder> to remember it"),
         )
     })?;
     refresh_from_source(dir_name, &source, plugins_root, runner)
