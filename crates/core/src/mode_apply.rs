@@ -228,7 +228,15 @@ fn apply_mode_pi<R: CommandRunner + Send + Sync + ?Sized>(
         .into_iter()
         .map(|plugin| {
             let enable = on.contains(&plugin);
-            let pdir = store.join(&plugin);
+            // setup/refresh register pi's staged copy (`.hosts/pi/<name>`);
+            // target that so remove matches and install doesn't duplicate.
+            let staged =
+                crate::host_models::host_stage_dir(&store, crate::host_models::Host::Pi, &plugin);
+            let pdir = if staged.is_dir() {
+                staged
+            } else {
+                store.join(&plugin)
+            };
             let pstr = pdir.to_string_lossy().into_owned();
 
             if enable {
@@ -441,6 +449,32 @@ mod tests {
         assert_eq!(got, vec![Target::Grok]);
         assert!(available(&ALL_TARGETS, |_| false).is_empty());
         assert_eq!(available(&ALL_TARGETS, |_| true), ALL_TARGETS.to_vec());
+    }
+
+    #[test]
+    fn pi_targets_staged_copy_when_present() {
+        let tmp = fixture_store(&["apple", "frontend"]);
+        let staged = tmp.path().join("plugins/.hosts/pi/apple");
+        std::fs::create_dir_all(&staged).unwrap();
+        store::with_store_dir(tmp.path(), || {
+            let res = resolve("apple").unwrap();
+            let runner = RecordingRunner::new();
+            apply_mode(&res, Target::Pi, &PathBuf::from("/repo"), &runner).unwrap();
+            let lines = runner.lines();
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with("pi install ") && l.ends_with("/.hosts/pi/apple")),
+                "{lines:?}"
+            );
+            // No staged copy for frontend: falls back to the store dir.
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with("pi remove ") && l.ends_with("/plugins/frontend")),
+                "{lines:?}"
+            );
+        });
     }
 
     #[test]
