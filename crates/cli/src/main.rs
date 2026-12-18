@@ -30,6 +30,7 @@ use aip_core::remove::{
 };
 use aip_core::runner::SystemRunner;
 use aip_core::setup::{install_pi_packages, is_linked, run_setup};
+use aip_core::skill_kits::{self, Kit, KitEnv};
 use aip_core::store;
 
 #[derive(Parser, Debug)]
@@ -58,8 +59,12 @@ enum Command {
     /// Third-party plugins without a Makefile (e.g. a git URL to a skills repo)
     /// skip the make phase but are still installed on every AI agent, and a
     /// later `refresh` re-clones them from that URL.
+    ///
+    /// `android`, `flutter`, or `dart` instead installs that official skill kit
+    /// (Android CLI / `npx skills`) globally and into the current project;
+    /// `refresh` keeps it updated. Use `./android` for a folder named android.
     Setup {
-        /// Local folder or git URL to ingest before setup.
+        /// Local folder, git URL, or kit (`android`, `flutter`, `dart`).
         #[arg(value_name = "SOURCE")]
         source: Option<String>,
         /// Repo root (defaults to discovery from the current directory).
@@ -127,8 +132,11 @@ enum Command {
     /// Omit names to refresh every installed plugin (same as a bare `aip-cli`).
     /// Skips `.aip-removed`. Simpler than `setup <folder>`: recopies store slots
     /// and refreshes Claude/Codex/Grok. Does not run `make prepare`.
+    /// Also updates skill kits from `setup android|flutter|dart` (global and
+    /// every project they were set up in).
     Refresh {
-        /// Plugin names. Omit to refresh every installed (non-removed) plugin.
+        /// Plugin or kit names. Omit to refresh every installed (non-removed)
+        /// plugin and every set-up kit.
         names: Vec<String>,
     },
 }
@@ -174,6 +182,9 @@ fn resolve_repo(repo: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 fn cmd_setup(repo: Option<PathBuf>, source: Option<String>, verbose: bool) -> Result<()> {
+    if let Some(kit) = source.as_deref().and_then(Kit::parse) {
+        return cmd_setup_kit(kit, verbose);
+    }
     // If a source is provided, ingest it first with automatic overwrite.
     let had_source = source.is_some();
     let mut ingested: Vec<Ingested> = Vec::new();
@@ -570,24 +581,115 @@ fn sync_plugin_hosts(
     }
 }
 
+fn kit_env(cwd: PathBuf) -> Result<KitEnv<'static>> {
+    let home = dirs::home_dir().ok_or_else(|| anyhow!("cannot determine home directory"))?;
+    Ok(KitEnv {
+        home,
+        cwd,
+        hosts: ["claude", "codex", "pi", "grok"]
+            .into_iter()
+            .filter(|h| is_on_path(h))
+            .map(String::from)
+            .collect(),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        on_path: &is_on_path,
+        is_file: &|p: &Path| p.is_file(),
+    })
+}
+
+fn print_kit_steps(steps: &[skill_kits::KitStep]) -> bool {
+    for s in steps {
+        println!("  {} {}", if s.ok { "✓" } else { "✗" }, s.label);
+    }
+    steps.iter().all(|s| s.ok)
+}
+
+fn cmd_setup_kit(kit: Kit, verbose: bool) -> Result<()> {
+    let here = cwd()?;
+    let project = find_repo_root(&here).unwrap_or(here);
+    let env = kit_env(project.clone())?;
+    let runner = SystemRunner { verbose };
+    println!(
+        "→ setup {} skills (global + {})",
+        kit.name(),
+        project.display()
+    );
+    let steps = skill_kits::install(kit, std::slice::from_ref(&project), &env, &runner)?;
+    skill_kits::record(&store::store_dir(), kit, Some(&project))?;
+    if print_kit_steps(&steps) {
+        Ok(())
+    } else {
+        Err(anyhow!("one or more {} skill steps failed", kit.name()))
+    }
+}
+
+/// Re-run every recorded kit install (filtered by `names` when given).
+/// Returns false when any step failed.
+fn refresh_kits(names: &[String], verbose: bool) -> Result<bool> {
+    let runner = SystemRunner { verbose };
+    let mut ok = true;
+    for (kit, projects) in skill_kits::recorded(&store::store_dir()) {
+        if !names.is_empty() && !names.iter().any(|n| n == kit.name()) {
+            continue;
+        }
+        let (live, gone): (Vec<PathBuf>, Vec<PathBuf>) =
+            projects.into_iter().partition(|p| p.is_dir());
+        println!("→ refresh {} skills", kit.name());
+        for p in &gone {
+            println!("  – {}: missing, skipped", p.display());
+        }
+        match skill_kits::install(kit, &live, &kit_env(cwd()?)?, &runner) {
+            Ok(steps) => ok &= print_kit_steps(&steps),
+            Err(e) => {
+                println!("  ✗ {e}");
+                ok = false;
+            }
+        }
+    }
+    Ok(ok)
+}
+
 fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
+    let kits_ok = refresh_kits(&names, verbose)?;
     let store_root = store::plugins_dir();
     let cwd = cwd()?;
     let plugins = list_removable(&store_root);
-    if plugins.is_empty() {
-        println!("(no plugins in {})", store_root.display());
-        println!("  ingest some with: aip-cli setup <folder-or-git-url>");
-        return Ok(());
+    let kit_names: Vec<String> = skill_kits::recorded(&store::store_dir())
+        .into_iter()
+        .map(|(k, _)| k.name().to_string())
+        .collect();
+    // Names that are only a kit (no store plugin by that name) were handled above.
+    let plugin_names: Vec<String> = names
+        .iter()
+        .filter(|n| {
+            !kit_names.contains(n)
+                || plugins
+                    .iter()
+                    .any(|p| &p.dir_name == *n || &p.manifest == *n)
+        })
+        .cloned()
+        .collect();
+    if plugins.is_empty() || (!names.is_empty() && plugin_names.is_empty()) {
+        if plugins.is_empty() && kit_names.is_empty() {
+            println!("(no plugins in {})", store_root.display());
+            println!("  ingest some with: aip-cli setup <folder-or-git-url>");
+        }
+        return if kits_ok {
+            Ok(())
+        } else {
+            Err(anyhow!("one or more skill kits failed to refresh"))
+        };
     }
-    let names = if names.is_empty() {
+    let names = if plugin_names.is_empty() {
         plugins.iter().map(|p| p.dir_name.clone()).collect()
     } else {
-        expand_remove_names(&names, &plugins)
+        expand_remove_names(&plugin_names, &plugins)
     };
+    let mut failed = !kits_ok;
 
     let runner = SystemRunner { verbose };
     let home = dirs::home_dir().ok_or_else(|| anyhow!("cannot determine home directory"))?;
-    let mut failed = false;
     let mut any = false;
     for name in &names {
         if origins::resolve_origin(name, &store_root, &cwd).is_none() {
@@ -855,6 +957,20 @@ mod tests {
             Some(Command::Refresh { names }) => assert_eq!(names, ["frontend", "flutter"]),
             _ => panic!("expected Refresh"),
         }
+    }
+
+    #[test]
+    fn setup_parses_kit_names() {
+        for kit in ["android", "flutter", "dart"] {
+            let cli = Cli::try_parse_from(["aip-cli", "setup", kit]).unwrap();
+            match cli.command {
+                Some(Command::Setup { source, .. }) => {
+                    assert_eq!(source.as_deref().and_then(Kit::parse), Kit::parse(kit))
+                }
+                _ => panic!("expected Setup"),
+            }
+        }
+        assert!(Kit::parse("./android").is_none());
     }
 
     #[test]

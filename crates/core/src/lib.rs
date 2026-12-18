@@ -6,6 +6,7 @@
 //! trait, which has both a real and a recording implementation.
 
 pub mod agent_state;
+pub mod android_cli;
 pub mod arg_enum;
 pub mod claude_plugins;
 pub mod codex_plugins;
@@ -19,11 +20,13 @@ pub mod ingest;
 pub mod manifest;
 pub mod mode_apply;
 pub mod modes;
+pub mod npx_skills;
 pub mod origins;
 pub mod remove;
 pub mod removed;
 pub mod runner;
 pub mod setup;
+pub mod skill_kits;
 pub mod store;
 
 pub use agent_state::{read_state, AgentPlugins};

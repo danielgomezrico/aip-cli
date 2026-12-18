@@ -51,6 +51,16 @@ aip-cli enable
 aip-cli refresh
 ```
 
+## Official skill kits
+
+```bash
+aip-cli setup android   # Android CLI: install/update, then `android skills add --all`
+aip-cli setup flutter   # npx skills add flutter/agent-plugins
+aip-cli setup dart      # npx skills add dart-lang/skills
+```
+
+Each installs every official skill globally and into the current project (repo root), for the detected agents (Claude, Codex, Pi, Grok). The Android CLI is installed with Google's per-user script when missing. Kits and projects are recorded in `~/.aip-cli/kits.toml`; `aip-cli refresh` (or bare `aip-cli`) reinstalls them at the latest version. `refresh android` refreshes just that kit. Use `setup ./android` for a folder named `android`.
+
 `aip-cli mode` with no names enables every store plugin that is not `.aip-removed`.
 Pass names to enable only those. Writes `.aip-cli.toml` unless `--no-save`.
 

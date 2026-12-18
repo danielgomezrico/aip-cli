@@ -8,6 +8,8 @@ Rust CLI: install and switch Claude / Grok / Pi plugins per folder.
 
 `aip-cli setup <git-url>` clones one plugin (manifest at repo root or single subdir) into the store. Plugins without a `Makefile` skip `make` but still install on all hosts; refresh re-clones from the URL. A URL ingest records only that plugin's source, never `last`.
 
+`aip-cli setup android|flutter|dart` installs that official skill kit (Android CLI / `npx skills`) globally and into the current project; recorded in `~/.aip-cli/kits.toml`, re-installed by `refresh`. Wrappers: `android_cli.rs`, `npx_skills.rs`; orchestration: `skill_kits.rs`.
+
 `aip-cli remove` (names optional — omit to pick several to mark `.aip-removed`; store and, when present, source) writes a gitignored `.aip-removed` in the plugin folder (store copy, and the source folder if run from a plugins repo). `setup` and ingest skip that plugin. Uninstalls from Claude/Codex; does not delete the store copy.
 
 If a directory contains `.aip-removed`, do not install, ingest, audit, evolve, or otherwise mutate that plugin (`steer-plugin-update`, `plugin-auditor`, `plugin-updater`, `plugin-evolver`, and similar). Stop and tell the user. Delete the file only if they explicitly want it reinstalled.
