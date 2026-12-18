@@ -144,6 +144,32 @@ pub fn parse_pi(settings_json: &str) -> AgentPlugins {
     AgentPlugins::normalized(enabled, Vec::new())
 }
 
+/// Local package paths registered in pi's `settings.json` text, made absolute
+/// against `settings_dir` (pi stores them relative to `~/.pi/agent`) and
+/// canonicalized when they exist. npm:/git: sources are skipped.
+pub fn pi_local_package_paths(settings_json: &str, settings_dir: &Path) -> Vec<PathBuf> {
+    let Ok(v) = serde_json::from_str::<Value>(settings_json) else {
+        return Vec::new();
+    };
+    let Some(packages) = v.get("packages").and_then(|p| p.as_array()) else {
+        return Vec::new();
+    };
+    packages
+        .iter()
+        .filter_map(|e| match e {
+            Value::String(s) => Some(s.as_str()),
+            Value::Object(m) => m.get("source").and_then(|s| s.as_str()),
+            _ => None,
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("npm:") && !s.starts_with("git:"))
+        .map(|s| {
+            let p = settings_dir.join(s);
+            std::fs::canonicalize(&p).unwrap_or(p)
+        })
+        .collect()
+}
+
 /// Best-effort plugin name from a pi package source string.
 fn pi_package_plugin_name(source: &str) -> Option<String> {
     let s = source.trim().trim_end_matches('/');
@@ -322,6 +348,19 @@ disabled = ["software-engineer", "product"]
     #[test]
     fn parse_grok_malformed_is_empty_not_panic() {
         assert_eq!(parse_grok("= = ="), AgentPlugins::default());
+    }
+
+    #[test]
+    fn pi_local_package_paths_resolves_relative_and_skips_remote() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let agent = tmp.path().join(".pi/agent");
+        let pkg = tmp.path().join(".aip-cli/plugins/.hosts/pi/oz");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::create_dir_all(&pkg).unwrap();
+        let json = r#"{"packages":["../../.aip-cli/plugins/.hosts/pi/oz",{"source":"npm:@x/y"},"git:github.com/a/b"]}"#;
+        let got = pi_local_package_paths(json, &agent);
+        assert_eq!(got, vec![pkg.canonicalize().unwrap()]);
+        assert!(pi_local_package_paths("nope", &agent).is_empty());
     }
 
     #[test]

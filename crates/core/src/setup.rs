@@ -178,7 +178,21 @@ pub fn install_pi_packages<R: CommandRunner>(
     runner: &R,
 ) -> HostInstallReport {
     let catalog = crate::host_models::PiModelCatalog::detect();
-    install_pi_packages_with_catalog(plugins, store_root, runner, &catalog)
+    let registered = pi_registered_paths();
+    install_pi_packages_with_catalog(plugins, store_root, runner, &catalog, &|p: &Path| {
+        registered.iter().any(|r| r == p)
+    })
+}
+
+/// Local package paths pi currently has registered (empty when unreadable).
+fn pi_registered_paths() -> Vec<std::path::PathBuf> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let dir = home.join(".pi").join("agent");
+    std::fs::read_to_string(dir.join("settings.json"))
+        .map(|t| crate::agent_state::pi_local_package_paths(&t, &dir))
+        .unwrap_or_default()
 }
 
 fn install_pi_packages_with_catalog<R: CommandRunner>(
@@ -186,6 +200,7 @@ fn install_pi_packages_with_catalog<R: CommandRunner>(
     store_root: &Path,
     runner: &R,
     catalog: &crate::host_models::PiModelCatalog,
+    registered: &dyn Fn(&Path) -> bool,
 ) -> HostInstallReport {
     let mut report = HostInstallReport::default();
     for p in plugins {
@@ -202,7 +217,9 @@ fn install_pi_packages_with_catalog<R: CommandRunner>(
                 old_sources.push(store_source);
             }
         }
-        for source in old_sources {
+        // Only drop legacy registrations pi actually has: `pi remove` on an
+        // unknown path exits 1 and shows up as a spurious failure.
+        for source in old_sources.into_iter().filter(|s| registered(s)) {
             let source_text = source.to_string_lossy().into_owned();
             let remove = Invocation::new("pi", &["remove", source_text.as_str()], &source);
             let _ = runner.run(&remove);
@@ -277,7 +294,22 @@ mod tests {
         store: &Path,
         runner: &R,
     ) -> HostInstallReport {
-        install_pi_packages_with_catalog(plugins, store, runner, &pi_catalog())
+        install_pi_packages_with_catalog(plugins, store, runner, &pi_catalog(), &|_| true)
+    }
+
+    #[test]
+    fn pi_install_skips_remove_for_unregistered_sources() {
+        let tmp = TempDir::new().unwrap();
+        let store = tmp.path().join("store");
+        fs::create_dir_all(&store).unwrap();
+        let plugins = vec![temp_plugin("a", tmp.path())];
+        let runner = RecordingRunner::new();
+        let report =
+            install_pi_packages_with_catalog(&plugins, &store, &runner, &pi_catalog(), &|_| false);
+        assert_eq!(report.ok, 1);
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args[0], "install");
     }
 
     /// Returns `Err` for every inv — exercises the `run` error branch.
