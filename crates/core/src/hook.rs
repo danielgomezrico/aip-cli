@@ -26,6 +26,7 @@ pub enum MarkerTarget {
     Claude,
     Grok,
     Pi,
+    Antigravity,
 }
 
 impl From<MarkerTarget> for Target {
@@ -34,6 +35,7 @@ impl From<MarkerTarget> for Target {
             MarkerTarget::Claude => Target::ClaudeCode,
             MarkerTarget::Grok => Target::Grok,
             MarkerTarget::Pi => Target::Pi,
+            MarkerTarget::Antigravity => Target::Antigravity,
         }
     }
 }
@@ -52,6 +54,7 @@ impl Marker {
             Some(MarkerTarget::Grok) => out.push_str("target = \"grok\"\n"),
             Some(MarkerTarget::Claude) => out.push_str("target = \"claude\"\n"),
             Some(MarkerTarget::Pi) => out.push_str("target = \"pi\"\n"),
+            Some(MarkerTarget::Antigravity) => out.push_str("target = \"antigravity\"\n"),
             None => {}
         }
         out
@@ -277,6 +280,14 @@ mod tests {
         let m = Marker::parse(r#"mode = "mobile""#).unwrap();
         assert_eq!(m.mode, "mobile");
         assert_eq!(m.target, None); // None == apply to all agents
+    }
+
+    #[test]
+    fn marker_antigravity_target_roundtrips() {
+        let body = Marker::render("frontend", Some(MarkerTarget::Antigravity));
+        assert!(body.contains("target = \"antigravity\""));
+        let m = Marker::parse(&body).unwrap();
+        assert_eq!(Target::from(m.target.unwrap()), Target::Antigravity);
     }
 
     #[test]

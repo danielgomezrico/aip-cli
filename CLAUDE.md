@@ -1,10 +1,10 @@
 # aip-cli
 
-Rust CLI (binary `aip`): install and switch Claude / Grok / Pi plugins per folder. Short aliases: `s` setup, `m` mode, `e` enable, `l`/`ls` list, `d` doctor, `r` refresh, `rm` remove.
+Rust CLI (binary `aip`): install and switch Claude / Grok / Pi / Antigravity (`agy`) plugins per folder. `agy` wrapper: `antigravity_plugins.rs`. Short aliases: `s` setup, `m` mode, `e` enable, `l`/`ls` list, `d` doctor, `r` refresh, `rm` remove.
 
 ## `.aip-removed`
 
-`aip` with no command (or `aip refresh`) recopies every installed plugin (except `.aip-removed`) from the last folder/URL it was ingested from, then refreshes Claude/Codex/Grok. Simpler than `setup <folder>` — no `make prepare`. Sources live in the store's `.aip-sources.toml`.
+`aip` with no command (or `aip refresh`) recopies every installed plugin (except `.aip-removed`) from the last folder/URL it was ingested from, then refreshes Claude/Codex/Grok/Antigravity. Simpler than `setup <folder>` — no `make prepare`. Sources live in the store's `.aip-sources.toml`.
 
 `aip setup <git-url>` clones one plugin (manifest at repo root or single subdir) into the store. Plugins without a `Makefile` skip `make` but still install on all hosts; refresh re-clones from the URL. A URL ingest records only that plugin's source, never `last`.
 

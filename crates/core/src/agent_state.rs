@@ -10,6 +10,8 @@
 //! * Pi — `~/.pi/agent/settings.json`, key `packages`: array of local paths
 //!   (or npm/git sources). Aip-cli installs store plugins as local package
 //!   paths; the last path component is the plugin name.
+//! * Antigravity — subdirs of `~/.gemini/config/plugins` are installed; one is
+//!   disabled when `~/.gemini/config/config.json` has `plugins.<name>.enabled = false`.
 //!
 //! Parsing is pure and unit-tested; the thin [`read_state`] wrapper does the
 //! filesystem read and is the only part that touches disk.
@@ -168,6 +170,18 @@ fn pi_package_plugin_name(source: &str) -> Option<String> {
     }
 }
 
+// ─── Antigravity: ~/.gemini/config ───────────────────────────────────────────
+
+/// Partition Antigravity's `installed` plugin names using its `config.json`
+/// text (absent → all enabled; enabled is the default).
+pub fn parse_antigravity(installed: Vec<String>, config_json: Option<&str>) -> AgentPlugins {
+    let off = config_json
+        .map(crate::antigravity_plugins::parse_disabled)
+        .unwrap_or_default();
+    let (disabled, enabled) = installed.into_iter().partition(|n| off.contains(n));
+    AgentPlugins::normalized(enabled, disabled)
+}
+
 // ─── filesystem ──────────────────────────────────────────────────────────────
 
 /// The config file that holds `target`'s plugin state, relative to `home`.
@@ -176,23 +190,62 @@ pub fn state_path(target: Target, home: &Path) -> PathBuf {
         Target::ClaudeCode => home.join(".claude").join("settings.json"),
         Target::Grok => home.join(".grok").join("config.toml"),
         Target::Pi => home.join(".pi").join("agent").join("settings.json"),
+        Target::Antigravity => crate::antigravity_plugins::config_path(home),
     }
 }
 
 /// Read and parse `target`'s plugin state from disk. Returns `None` when the
 /// config file is absent or unreadable — i.e. the agent isn't configured.
 pub fn read_state(target: Target, home: &Path) -> Option<AgentPlugins> {
+    if target == Target::Antigravity {
+        // Installed set lives in the plugins dir; config.json only holds toggles.
+        let installed = crate::antigravity_plugins::installed_names(home)?;
+        let cfg = std::fs::read_to_string(state_path(target, home)).ok();
+        return Some(parse_antigravity(installed, cfg.as_deref()));
+    }
     let text = std::fs::read_to_string(state_path(target, home)).ok()?;
     Some(match target {
         Target::ClaudeCode => parse_claude(&text),
         Target::Grok => parse_grok(&text),
         Target::Pi => parse_pi(&text),
+        Target::Antigravity => unreachable!("handled above"),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_antigravity_partitions_by_config_flags() {
+        let names = vec!["b".to_string(), "a".to_string(), "c".to_string()];
+        let cfg =
+            r#"{"plugins":{"b":{"enabled":false},"c":{"enabled":true},"gone":{"enabled":false}}}"#;
+        let p = parse_antigravity(names.clone(), Some(cfg));
+        assert_eq!(p.enabled, vec!["a", "c"]);
+        assert_eq!(p.disabled, vec!["b"]);
+        assert_eq!(parse_antigravity(names, None).enabled, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn read_state_antigravity_uses_plugins_dir() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        assert!(read_state(Target::Antigravity, tmp.path()).is_none());
+        let dir = crate::antigravity_plugins::plugins_dir(tmp.path());
+        std::fs::create_dir_all(dir.join("apple")).unwrap();
+        std::fs::create_dir_all(dir.join("frontend")).unwrap();
+        // No config.json yet: everything installed is enabled.
+        let p = read_state(Target::Antigravity, tmp.path()).unwrap();
+        assert_eq!(p.enabled, vec!["apple", "frontend"]);
+        std::fs::write(
+            crate::antigravity_plugins::config_path(tmp.path()),
+            r#"{"plugins":{"apple":{"enabled":false}}}"#,
+        )
+        .unwrap();
+        let p = read_state(Target::Antigravity, tmp.path()).unwrap();
+        assert_eq!(p.enabled, vec!["frontend"]);
+        assert_eq!(p.disabled, vec!["apple"]);
+    }
 
     #[test]
     fn parse_claude_splits_marketplace_suffix_and_partitions() {

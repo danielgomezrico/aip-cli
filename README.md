@@ -1,6 +1,6 @@
 # aip-cli
 
-Install every plugin from a folder onto Claude Code, Codex, and Pi; enable them per folder; keep `.aip-removed` plugins off.
+Install every plugin from a folder onto Claude Code, Codex, Grok, Pi, and Antigravity; enable them per folder; keep `.aip-removed` plugins off.
 
 ## Why
 
@@ -19,7 +19,8 @@ aip-cli keeps everything installed but only activates what you explicitly enable
 ## How it works
 
 - Put a `.aip-cli.toml` in a project folder (or let `aip mode` write one).
-- Run `aip enable` to apply those plugins: `claude`/`grok plugin enable|disable`, and `pi install|remove` for the right set.
+- Run `aip enable` to apply those plugins: `claude`/`grok`/`agy plugin enable|disable`, and `pi install|remove` for the right set.
+- Antigravity (`agy`) gets `agy plugin install <store dir>` on setup/refresh (replaces the copy in `~/.gemini/config/plugins`, keeps its on/off flag); `mode` installs only plugins it lacks, then toggles.
 - Nothing runs on `cd`. Plugins only change when you run `mode` or `enable`.
 - Codex gets a private stage for each plugin. An explicit `.codex-plugin/plugin.json` stays byte-for-byte. Otherwise, aip-cli converts the Claude manifest and declares conventional skills, hooks, and MCP components. Claude `agents/*.md` become native `~/.codex/agents/*.toml` files with Codex model/effort settings and required instructions. Refresh and removal replace only aip-cli-owned agent files. Source plugins stay unchanged.
 
@@ -34,11 +35,11 @@ git clone https://github.com/dan/aip-cli.git && cd aip-cli && make install
 ## Quick start
 
 ```bash
-# ingest every plugin (skips .aip-removed), install on Claude / Codex / Pi
+# ingest every plugin (skips .aip-removed), install on Claude / Codex / Grok / Pi / Antigravity
 aip setup ~/projects/claude/plugins
 
 # third-party plugin from a git URL (no Makefile needed): clone into the
-# store, install on Claude / Codex / Grok / Pi; refresh re-clones it
+# store, install on Claude / Codex / Grok / Pi / Antigravity; refresh re-clones it
 aip setup https://github.com/zooperfun/turtleneck
 
 # enable every store plugin (except .aip-removed) on this folder
@@ -59,7 +60,7 @@ aip setup flutter   # npx skills add flutter/agent-plugins
 aip setup dart      # npx skills add dart-lang/skills
 ```
 
-Each installs every official skill globally and into the current project (repo root), for the detected agents (Claude, Codex, Pi, Grok). The Android CLI is installed with Google's per-user script when missing. Kits and projects are recorded in `~/.aip-cli/kits.toml`; `aip refresh` (or bare `aip`) reinstalls them at the latest version. `refresh android` refreshes just that kit. Use `setup ./android` for a folder named `android`.
+Each installs every official skill globally and into the current project (repo root), for the detected agents (Claude, Codex, Pi, Grok; flutter/dart also Antigravity). The Android CLI is installed with Google's per-user script when missing. Kits and projects are recorded in `~/.aip-cli/kits.toml`; `aip refresh` (or bare `aip`) reinstalls them at the latest version. `refresh android` refreshes just that kit. Use `setup ./android` for a folder named `android`.
 
 `aip mode` with no names enables every store plugin that is not `.aip-removed`.
 Pass names to enable only those. Writes `.aip-cli.toml` unless `--no-save`.
@@ -68,7 +69,7 @@ Pass names to enable only those. Writes `.aip-cli.toml` unless `--no-save`.
 
 ```toml
 mode = "apple backend-go"
-# target = "grok"   # optional, defaults to all installed agents
+# target = "grok"   # optional (claude|grok|pi|antigravity), defaults to all installed agents
 ```
 
 Old markers that store keys such as `mobile` or `minimal` break (unknown mode).
@@ -100,7 +101,7 @@ A read-only health check, all in one shot:
 
 - **Project** — the `.aip-cli.toml` in scope, the plugins it enables, whether it's trusted and active.
 - **Store** — every plugin in `~/.aip-cli/plugins`, with versions.
-- **AI CLIs** — per agent (`claude`, `grok`, `pi`): installed? which plugins are enabled vs disabled (read from `~/.claude/settings.json`, `~/.grok/config.toml`, and `~/.pi/agent/settings.json`).
+- **AI CLIs** — per agent (`claude`, `grok`, `pi`, `antigravity`): installed? which plugins are enabled vs disabled (read from `~/.claude/settings.json`, `~/.grok/config.toml`, `~/.pi/agent/settings.json`, and `~/.gemini/config/plugins` + `config.json`).
 
 It flags drift (an agent missing a plugin it enables), orphans (enabled on an agent but not in the store), and plugins a folder wants that the store lacks. Store and per-agent reads run in parallel.
 

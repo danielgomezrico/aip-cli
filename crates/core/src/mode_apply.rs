@@ -15,11 +15,19 @@ pub enum Target {
     /// Pi coding agent — uses `pi install` / `pi remove` on store plugin paths
     /// (no `plugin enable|disable` subcommand).
     Pi,
+    /// Antigravity CLI (`agy`) — `agy plugin enable|disable`; plugins it lacks
+    /// are installed from the store first.
+    Antigravity,
 }
 
 /// Every AI agent the CLI can drive. A mode is applied to all of these that are
 /// actually installed, so the user never has to pick one.
-pub const ALL_TARGETS: [Target; 3] = [Target::ClaudeCode, Target::Grok, Target::Pi];
+pub const ALL_TARGETS: [Target; 4] = [
+    Target::ClaudeCode,
+    Target::Grok,
+    Target::Pi,
+    Target::Antigravity,
+];
 
 impl Target {
     /// The program name to invoke.
@@ -28,6 +36,7 @@ impl Target {
             Target::ClaudeCode => "claude",
             Target::Grok => "grok",
             Target::Pi => "pi",
+            Target::Antigravity => crate::antigravity_plugins::PROGRAM,
         }
     }
 
@@ -37,10 +46,11 @@ impl Target {
             Target::ClaudeCode => "claude",
             Target::Grok => "grok",
             Target::Pi => "pi",
+            Target::Antigravity => "antigravity",
         }
     }
 
-    /// Parse a target from its key (`claude` / `grok` / `pi`).
+    /// Parse a target from its key (`claude` / `grok` / `pi` / `antigravity`).
     pub fn parse(s: &str) -> Option<Target> {
         <Target as ArgEnum>::parse(s)
     }
@@ -51,6 +61,7 @@ impl Target {
             Target::ClaudeCode => "mode",
             Target::Grok => "mode-grok",
             Target::Pi => "mode-pi",
+            Target::Antigravity => "mode-antigravity",
         }
     }
 }
@@ -61,6 +72,7 @@ impl ArgEnum for Target {
             "claude" | "claude-code" | "claudecode" => Some(Target::ClaudeCode),
             "grok" => Some(Target::Grok),
             "pi" => Some(Target::Pi),
+            "antigravity" | "agy" => Some(Target::Antigravity),
             _ => None,
         }
     }
@@ -117,6 +129,12 @@ pub fn apply_mode<R: CommandRunner + Send + Sync + ?Sized>(
 ) -> std::io::Result<Vec<Action>> {
     match target {
         Target::Pi => apply_mode_pi(resolution, cwd, runner),
+        Target::Antigravity => {
+            let home = dirs::home_dir().unwrap_or_default();
+            apply_mode_antigravity(resolution, cwd, runner, |name| {
+                crate::antigravity_plugins::is_installed(&home, name)
+            })
+        }
         Target::ClaudeCode | Target::Grok => apply_mode_plugin_cli(resolution, target, cwd, runner),
     }
 }
@@ -153,6 +171,39 @@ fn apply_mode_plugin_cli<R: CommandRunner + Send + Sync + ?Sized>(
             let verb = if enable { "enable" } else { "disable" };
             let inv = Invocation::new(target.program(), &["plugin", verb, plugin.as_str()], cwd);
             let outcome = runner.run(&inv)?;
+            Ok(Action {
+                plugin,
+                enable,
+                success: outcome.success,
+            })
+        })
+        .collect()
+}
+
+/// Antigravity path: install desired store plugins `agy` lacks (per
+/// `installed`; skipping known ones keeps `mode` fast — `setup`/`refresh`
+/// keep copies fresh), then `agy plugin enable|disable` sequentially (each
+/// rewrites `~/.gemini/config/config.json`).
+fn apply_mode_antigravity<R: CommandRunner + Send + Sync + ?Sized>(
+    resolution: &Resolution,
+    cwd: &Path,
+    runner: &R,
+    installed: impl Fn(&str) -> bool,
+) -> std::io::Result<Vec<Action>> {
+    use crate::antigravity_plugins as agy;
+    let (on, _off) = resolution.partition();
+    let store = store::plugins_dir();
+    for plugin in &on {
+        let pdir = store.join(plugin);
+        if pdir.is_dir() && !installed(plugin) {
+            let _ = runner.run(&agy::install_invocation(&pdir, cwd));
+        }
+    }
+    crate::modes::all_plugins()
+        .into_iter()
+        .map(|plugin| {
+            let enable = on.contains(&plugin);
+            let outcome = runner.run(&agy::toggle_invocation(&plugin, enable, cwd))?;
             Ok(Action {
                 plugin,
                 enable,
@@ -393,6 +444,35 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_installs_only_missing_then_toggles() {
+        let tmp = fixture_store(&["apple", "frontend"]);
+        store::with_store_dir(tmp.path(), || {
+            let res = resolve("apple frontend").unwrap();
+            let runner = RecordingRunner::new();
+            let cwd = PathBuf::from("/repo");
+            let actions = apply_mode_antigravity(&res, &cwd, &runner, |n| n == "frontend").unwrap();
+            let lines = runner.lines();
+            let installs: Vec<&String> = lines
+                .iter()
+                .filter(|l| l.starts_with("agy plugin install "))
+                .collect();
+            assert_eq!(installs.len(), 1);
+            assert!(installs[0].ends_with("/apple"), "{installs:?}");
+            assert!(lines.contains(&"agy plugin enable apple".to_string()));
+            assert!(lines.contains(&"agy plugin enable frontend".to_string()));
+            assert!(actions.iter().all(|a| a.enable && a.success));
+        });
+    }
+
+    #[test]
+    fn antigravity_parses_aliases() {
+        assert_eq!(Target::parse("Antigravity"), Some(Target::Antigravity));
+        assert_eq!(Target::parse("agy"), Some(Target::Antigravity));
+        assert_eq!(Target::Antigravity.program(), "agy");
+        assert_eq!(Target::Antigravity.key(), "antigravity");
+    }
+
+    #[test]
     fn apply_targets_hits_every_agent() {
         // apply_targets uses rayon; thread-local store override does not
         // cross worker threads. Drive each agent on this thread instead.
@@ -404,14 +484,21 @@ mod tests {
             let reports: Vec<TargetReport> = ALL_TARGETS
                 .iter()
                 .map(|&target| {
-                    let actions = apply_mode(&res, target, &cwd, &runner).unwrap();
+                    // Antigravity: pretend nothing is installed (no real $HOME read).
+                    let actions = match target {
+                        Target::Antigravity => {
+                            apply_mode_antigravity(&res, &cwd, &runner, |_| false).unwrap()
+                        }
+                        _ => apply_mode(&res, target, &cwd, &runner).unwrap(),
+                    };
                     TargetReport { target, actions }
                 })
                 .collect();
-            assert_eq!(reports.len(), 3);
+            assert_eq!(reports.len(), 4);
             assert_eq!(reports[0].target, Target::ClaudeCode);
             assert_eq!(reports[1].target, Target::Grok);
             assert_eq!(reports[2].target, Target::Pi);
+            assert_eq!(reports[3].target, Target::Antigravity);
 
             let store_plugins = store::plugins_dir();
             let (on, _) = res.partition();
@@ -426,7 +513,11 @@ mod tests {
             let n = crate::modes::all_plugins().len();
             let pi_removes = n - on.len();
             let pi_calls = pi_installs + pi_removes;
-            assert_eq!(runner.lines().len(), n + n + grok_preinstalls + pi_calls);
+            let agy_installs = grok_preinstalls;
+            assert_eq!(
+                runner.lines().len(),
+                n + n + grok_preinstalls + pi_calls + n + agy_installs
+            );
 
             assert!(runner
                 .lines()

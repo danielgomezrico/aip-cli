@@ -53,7 +53,7 @@ impl Kit {
 pub struct KitEnv<'a> {
     pub home: PathBuf,
     pub cwd: PathBuf,
-    /// Installed aip-cli host programs (`claude`, `codex`, `pi`, `grok`).
+    /// Installed aip-cli host programs (`claude`, `codex`, `pi`, `grok`, `agy`).
     pub hosts: Vec<String>,
     pub os: &'a str,
     pub arch: &'a str,

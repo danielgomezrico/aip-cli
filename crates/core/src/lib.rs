@@ -7,6 +7,7 @@
 
 pub mod agent_state;
 pub mod android_cli;
+pub mod antigravity_plugins;
 pub mod arg_enum;
 pub mod claude_plugins;
 pub mod codex_plugins;
