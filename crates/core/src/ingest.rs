@@ -154,8 +154,14 @@ pub fn find_plugin(checkout: &Path) -> std::io::Result<PathBuf> {
 /// so plugins that resolve via `last/<dir>` keep refreshing.
 pub fn place_clone(checkout: &Path, url: &str, plugins_root: &Path) -> std::io::Result<Ingested> {
     let src = find_plugin(checkout)?;
-    let dest = install_plugin(&src, plugins_root)?;
     let name = store_name(&src).unwrap_or_default();
+    if is_removed(&plugins_root.join(&name)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{name} is marked .aip-removed; delete the marker to reinstall"),
+        ));
+    }
+    let dest = install_plugin(&src, plugins_root)?;
     origins::record_plugin(plugins_root, &name, url)?;
     Ok(Ingested {
         name,
@@ -528,6 +534,22 @@ mod tests {
             o.plugins.get("my-plugin").map(String::as_str),
             Some("https://example.com/p.git")
         );
+    }
+
+    #[test]
+    fn place_clone_refuses_removed_slot() {
+        let tmp = TempDir::new().unwrap();
+        let co = tmp.path().join("co");
+        make_plugin(&co.join("turtleneck"), "turtleneck");
+        let store = tmp.path().join("store");
+        place_clone(&co, "https://example.com/t.git", &store).unwrap();
+        let slot = store.join("turtleneck");
+        mark_removed(&slot).unwrap();
+
+        let err = place_clone(&co, "https://example.com/t.git", &store).unwrap_err();
+
+        assert!(err.to_string().contains(".aip-removed"), "{err}");
+        assert!(is_removed(&slot));
     }
 
     #[test]
