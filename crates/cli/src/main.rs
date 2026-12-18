@@ -18,7 +18,7 @@ use aip_core::hook::{
     content_hash, find_marker, load_applied_hash, save_applied_hash, Marker, MarkerTarget,
     TrustStore,
 };
-use aip_core::ingest::{ingest_folder_with, ingest_url, is_git_url, refresh_from_origin};
+use aip_core::ingest::{ingest_folder_with, ingest_url, is_git_url, refresh_from_origin, Ingested};
 use aip_core::manifest::PluginManifest;
 use aip_core::mode_apply::{apply_targets, available, is_on_path, Target, ALL_TARGETS};
 use aip_core::modes::{self, resolve};
@@ -55,6 +55,9 @@ enum Command {
     ///
     /// Optionally ingest plugins from a local folder or git URL first.
     /// If a plugin with the same name already exists in the store, it is replaced.
+    /// Third-party plugins without a Makefile (e.g. a git URL to a skills repo)
+    /// skip the make phase but are still installed on every AI agent, and a
+    /// later `refresh` re-clones them from that URL.
     Setup {
         /// Local folder or git URL to ingest before setup.
         #[arg(value_name = "SOURCE")]
@@ -173,10 +176,11 @@ fn resolve_repo(repo: Option<PathBuf>) -> Result<PathBuf> {
 fn cmd_setup(repo: Option<PathBuf>, source: Option<String>, verbose: bool) -> Result<()> {
     // If a source is provided, ingest it first with automatic overwrite.
     let had_source = source.is_some();
+    let mut ingested: Vec<Ingested> = Vec::new();
     if let Some(source) = source {
         if is_git_url(&source) {
             let runner = SystemRunner { verbose };
-            let _ = ingest_url(&source, &store::plugins_dir(), &runner)?;
+            ingested.push(ingest_url(&source, &store::plugins_dir(), &runner)?);
         } else {
             let folder = PathBuf::from(source);
             let folder = canonicalize_dir(&folder)?;
@@ -186,7 +190,7 @@ fn cmd_setup(repo: Option<PathBuf>, source: Option<String>, verbose: bool) -> Re
             // Always overwrite when ingesting as part of setup: install_plugin_with
             // does remove_dir_all + copy_dir_all, so an existing slot is replaced
             // whole (no stale internals survive).
-            let _ = ingest_folder_with(&folder, &dest, &mut |_| true)?;
+            ingested = ingest_folder_with(&folder, &dest, &mut |_| true)?;
         }
     }
 
@@ -204,6 +208,9 @@ fn cmd_setup(repo: Option<PathBuf>, source: Option<String>, verbose: bool) -> Re
             let store = store::plugins_dir();
             match discover_plugins(&store) {
                 Ok(found) if !found.is_empty() => (store, false),
+                // Only Makefile-less plugins were ingested (e.g. a third-party
+                // skills repo): nothing to `make`, just install them on hosts.
+                _ if !ingested.is_empty() => return sync_ingested_only(&ingested, verbose),
                 _ => (plugins_root(&resolve_repo(None)?), true),
             }
         }
@@ -260,14 +267,7 @@ fn cmd_setup(repo: Option<PathBuf>, source: Option<String>, verbose: bool) -> Re
     // Codex/Pi get a staged copy whose agent `model:` uses that host's latest
     // family alias (`gpt-5.6`, `*opus*`); the store stays Claude-native (`opus`).
     for p in &plugins {
-        sync_plugin_hosts(
-            &runner,
-            &home,
-            &store_root,
-            &p.dir_name,
-            &p.name,
-            &p.path,
-        );
+        sync_plugin_hosts(&runner, &home, &store_root, &p.dir_name, &p.name, &p.path);
     }
 
     // Register store/source plugins with pi (package install → settings packages[]).
@@ -285,10 +285,62 @@ fn cmd_setup(repo: Option<PathBuf>, source: Option<String>, verbose: bool) -> Re
         );
     }
 
+    // Ingested plugins without a Makefile are not discovered above; install
+    // them on the hosts here so a third-party plugin ends up installed too.
+    let extra: Vec<Ingested> = ingested
+        .into_iter()
+        .filter(|i| !plugins.iter().any(|p| p.dir_name == i.name))
+        .collect();
+    for i in &extra {
+        println!("→ install {} ← {}", i.name, display_source(&i.source));
+        sync_ingested(&runner, &home, &store_root, i);
+    }
+
     if steps.iter().any(|s| s.status == "fail") {
         return Err(anyhow!("one or more setup steps failed"));
     }
     Ok(())
+}
+
+/// Setup path when the store holds no Makefile plugins: install just the
+/// freshly ingested ones on every host.
+fn sync_ingested_only(ingested: &[Ingested], verbose: bool) -> Result<()> {
+    let home = dirs::home_dir().ok_or_else(|| anyhow!("cannot determine home directory"))?;
+    let runner = SystemRunner { verbose };
+    let store_root = store::plugins_dir();
+    for i in ingested {
+        println!("→ install {} ← {}", i.name, display_source(&i.source));
+        sync_ingested(&runner, &home, &store_root, i);
+    }
+    Ok(())
+}
+
+/// Install/refresh one store plugin on Claude, Codex, Grok and Pi.
+fn sync_ingested(runner: &SystemRunner, home: &Path, store_root: &Path, ingested: &Ingested) {
+    let manifest = PluginManifest::read(&ingested.dest)
+        .map(|m| m.name)
+        .unwrap_or_else(|_| ingested.name.clone());
+    sync_plugin_hosts(
+        runner,
+        home,
+        store_root,
+        &ingested.name,
+        &manifest,
+        &ingested.dest,
+    );
+    if is_on_path("pi") {
+        let _ = install_pi_packages(
+            &[Plugin {
+                dir_name: ingested.name.clone(),
+                name: manifest,
+                version: String::new(),
+                has_prepare: false,
+                path: ingested.dest.clone(),
+            }],
+            store_root,
+            runner,
+        );
+    }
 }
 
 fn cmd_mode(
@@ -550,30 +602,7 @@ fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
                     ingested.name,
                     display_source(&ingested.source)
                 );
-                let manifest = PluginManifest::read(&ingested.dest)
-                    .map(|m| m.name)
-                    .unwrap_or_else(|_| ingested.name.clone());
-                sync_plugin_hosts(
-                    &runner,
-                    &home,
-                    &store_root,
-                    &ingested.name,
-                    &manifest,
-                    &ingested.dest,
-                );
-                if is_on_path("pi") {
-                    let _ = install_pi_packages(
-                        &[Plugin {
-                            dir_name: ingested.name.clone(),
-                            name: manifest,
-                            version: String::new(),
-                            has_prepare: false,
-                            path: ingested.dest,
-                        }],
-                        &store_root,
-                        &runner,
-                    );
-                }
+                sync_ingested(&runner, &home, &store_root, &ingested);
             }
             Err(e) => {
                 println!("  ✗ {name}: {e}");
@@ -581,7 +610,11 @@ fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
             }
         }
     }
-    if !any && names.iter().all(|n| plugins.iter().any(|p| &p.dir_name == n)) {
+    if !any
+        && names
+            .iter()
+            .all(|n| plugins.iter().any(|p| &p.dir_name == n))
+    {
         println!(
             "(no last source recorded — run `aip-cli setup <folder>` once, or run from the plugins repo)"
         );
@@ -882,6 +915,34 @@ mod tests {
         assert!(!text.contains("Pick a mode"), "{text}");
         assert!(!text.contains("interactive picker"), "{text}");
         assert!(!text.contains("mobile"), "{text}");
+    }
+
+    #[test]
+    fn setup_help_mentions_url_plugins_and_refresh() {
+        let err = Cli::try_parse_from(["aip-cli", "setup", "--help"]).unwrap_err();
+        let text = err.render().to_string();
+        assert!(text.contains("git URL"), "{text}");
+        assert!(text.contains("without a Makefile"), "{text}");
+        assert!(text.contains("re-clones"), "{text}");
+    }
+
+    #[test]
+    fn setup_parses_git_url_source() {
+        let cli = Cli::try_parse_from([
+            "aip-cli",
+            "setup",
+            "https://github.com/zooperfun/turtleneck",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Setup { source, .. }) => {
+                assert_eq!(
+                    source.as_deref(),
+                    Some("https://github.com/zooperfun/turtleneck")
+                );
+            }
+            _ => panic!("expected Setup"),
+        }
     }
 
     #[test]

@@ -150,11 +150,13 @@ pub fn find_plugin(checkout: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Copy an already-cloned `checkout` into the store as the plugin from `url`.
+/// Records `url` as that plugin's origin only: `last` stays the last *folder*
+/// so plugins that resolve via `last/<dir>` keep refreshing.
 pub fn place_clone(checkout: &Path, url: &str, plugins_root: &Path) -> std::io::Result<Ingested> {
     let src = find_plugin(checkout)?;
     let dest = install_plugin(&src, plugins_root)?;
     let name = store_name(&src).unwrap_or_default();
-    origins::record_many(plugins_root, Some(url), [(name.clone(), url.to_string())])?;
+    origins::record_plugin(plugins_root, &name, url)?;
     Ok(Ingested {
         name,
         source: url.to_string(),
@@ -521,11 +523,71 @@ mod tests {
         let store = tmp.path().join("store");
         place_clone(&co, "https://example.com/p.git", &store).unwrap();
         let o = origins::load(&store);
-        assert_eq!(o.last.as_deref(), Some("https://example.com/p.git"));
+        assert_eq!(o.last, None);
         assert_eq!(
             o.plugins.get("my-plugin").map(String::as_str),
             Some("https://example.com/p.git")
         );
+    }
+
+    #[test]
+    fn place_clone_keeps_last_folder_for_other_plugins() {
+        // A URL ingest (setup or refresh) must not clobber `last`: plugins with
+        // no per-plugin entry resolve only via `last/<dir>`.
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("incoming");
+        make_plugin(&src.join("alpha"), "alpha");
+        let store = tmp.path().join("store");
+        origins::record_last(&store, &src.to_string_lossy()).unwrap();
+        let co = tmp.path().join("co");
+        make_plugin(&co.join("turtleneck"), "turtleneck");
+
+        place_clone(&co, "https://example.com/t.git", &store).unwrap();
+
+        assert_eq!(
+            origins::load(&store).last.as_deref(),
+            Some(src.to_string_lossy().as_ref())
+        );
+        let alpha = origins::resolve_origin("alpha", &store, tmp.path()).unwrap();
+        assert!(alpha.ends_with("incoming/alpha"), "{alpha}");
+        assert_eq!(
+            origins::resolve_origin("turtleneck", &store, tmp.path()).as_deref(),
+            Some("https://example.com/t.git")
+        );
+    }
+
+    #[test]
+    fn refresh_from_source_url_reclones_makefile_less_plugin() {
+        // Third-party plugins (e.g. a skills-only repo) have a manifest at the
+        // repo root and no Makefile; refresh must recopy them from the URL.
+        use crate::runner::{CommandRunner, Invocation, Outcome};
+        struct FakeClone;
+        impl CommandRunner for FakeClone {
+            fn run(&self, inv: &Invocation) -> std::io::Result<Outcome> {
+                let dest = Path::new(inv.args.last().unwrap());
+                make_plugin(dest, "turtleneck");
+                fs::create_dir_all(dest.join("skills").join("t")).unwrap();
+                fs::write(dest.join("skills").join("t").join("SKILL.md"), "new").unwrap();
+                Ok(Outcome::ok())
+            }
+        }
+        let tmp = TempDir::new().unwrap();
+        let store = tmp.path().join("store");
+        make_plugin(&store.join("turtleneck"), "turtleneck");
+        fs::write(store.join("turtleneck").join("stale.txt"), "old").unwrap();
+        let url = "https://github.com/zooperfun/turtleneck";
+
+        let got = refresh_from_source("turtleneck", url, &store, &FakeClone).unwrap();
+
+        assert_eq!(got.name, "turtleneck");
+        assert_eq!(got.source, url);
+        let slot = store.join("turtleneck");
+        assert!(!slot.join("stale.txt").exists());
+        assert_eq!(
+            fs::read_to_string(slot.join("skills").join("t").join("SKILL.md")).unwrap(),
+            "new"
+        );
+        assert!(!slot.join("Makefile").exists());
     }
 
     #[test]

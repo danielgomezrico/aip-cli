@@ -37,6 +37,10 @@ git clone https://github.com/dan/aip-cli.git && cd aip-cli && make install
 # ingest every plugin (skips .aip-removed), install on Claude / Codex / Pi
 aip-cli setup ~/projects/claude/plugins
 
+# third-party plugin from a git URL (no Makefile needed): clone into the
+# store, install on Claude / Codex / Grok / Pi; refresh re-clones it
+aip-cli setup https://github.com/zooperfun/turtleneck
+
 # enable every store plugin (except .aip-removed) on this folder
 aip-cli mode
 
