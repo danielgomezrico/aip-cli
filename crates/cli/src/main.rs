@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use aip_core::agent_state::read_state;
 use aip_core::antigravity_plugins;
+use aip_core::claude_app;
 use aip_core::claude_plugins;
 use aip_core::config::{canonicalize_dir, canonicalize_or_self, find_repo_root, MARKER_NAME};
 use aip_core::discovery::{discover_plugins, plugins_root, Plugin};
@@ -71,10 +72,14 @@ enum Command {
     /// An `npx skills add <owner/repo> [--skill <name>...]` line (quoted or
     /// not) installs that third-party skill set the same way and records it,
     /// so `refresh` re-runs it to update.
+    ///
+    /// `claude-app <git-url>` connects the Claude desktop app: aip pushes every
+    /// store plugin to that (private) marketplace repo, now and on each
+    /// `refresh`. Add the repo once as a personal marketplace in the app.
     #[command(visible_alias = "s")]
     Setup {
-        /// Local folder, git URL, kit (`android`, `flutter`, `dart`), or an
-        /// `npx skills add <source>` line.
+        /// Local folder, git URL, kit (`android`, `flutter`, `dart`), an
+        /// `npx skills add <source>` line, or `claude-app <git-url>`.
         #[arg(
             value_name = "SOURCE",
             num_args = 0..,
@@ -153,7 +158,8 @@ enum Command {
     /// Skips `.aip-removed`. Simpler than `setup <folder>`: recopies store slots
     /// and refreshes Claude/Codex/Grok/Antigravity. Does not run `make prepare`.
     /// Also updates skill kits from `setup android|flutter|dart` (global and
-    /// every project they were set up in).
+    /// every project they were set up in), and pushes the store to the Claude
+    /// app marketplace repo from `setup claude-app <git-url>`.
     #[command(visible_alias = "r")]
     Refresh {
         /// Plugin or kit names. Omit to refresh every installed (non-removed)
@@ -224,6 +230,9 @@ fn parse_setup_source(source: &[String]) -> Result<(Option<Kit>, Option<String>)
 }
 
 fn cmd_setup(repo: Option<PathBuf>, source: Vec<String>, verbose: bool) -> Result<()> {
+    if source.first().map(String::as_str) == Some(CLAUDE_APP) {
+        return cmd_setup_claude_app(&source[1..], verbose);
+    }
     let (kit, source) = parse_setup_source(&source)?;
     if let Some(kit) = kit {
         return cmd_setup_kit(kit, verbose);
@@ -752,10 +761,62 @@ fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
         (kits_ok, plugins)
     });
     let plugins_ok = plugins?;
-    match (kits_ok, plugins_ok) {
-        (true, true) => Ok(()),
-        (false, _) => Err(anyhow!("one or more skill kits failed to refresh")),
-        (_, false) => Err(anyhow!("one or more plugins failed to refresh")),
+    // After plugins so the app gets the freshly recopied store.
+    let app_ok = sync_claude_app(&runner, true);
+    match (kits_ok, plugins_ok, app_ok) {
+        (true, true, true) => Ok(()),
+        (false, _, _) => Err(anyhow!("one or more skill kits failed to refresh")),
+        (_, false, _) => Err(anyhow!("one or more plugins failed to refresh")),
+        (_, _, false) => Err(anyhow!("Claude app marketplace sync failed")),
+    }
+}
+
+/// `aip setup claude-app <git-url>` source keyword.
+const CLAUDE_APP: &str = "claude-app";
+
+/// Record the Claude app marketplace repo (when given) and push the store to it.
+fn cmd_setup_claude_app(args: &[String], verbose: bool) -> Result<()> {
+    let store_root = store::store_dir();
+    match args {
+        [] if claude_app::load(&store_root).is_some() => {}
+        [] => {
+            return Err(anyhow!(
+                "usage: aip setup claude-app <git-url> (a private GitHub repo for the Claude app marketplace)"
+            ))
+        }
+        [url] => claude_app::save(&store_root, &claude_app::AppConfig { repo: url.clone() })?,
+        many => return Err(anyhow!("expected one git URL, got `{}`", many.join(" "))),
+    }
+    let runner = SystemRunner { verbose };
+    if !sync_claude_app(&runner, true) {
+        return Err(anyhow!("Claude app marketplace sync failed"));
+    }
+    println!(
+        "  Claude app: Customize → Plugins → add marketplace from this GitHub repo (once); it syncs on each push"
+    );
+    Ok(())
+}
+
+/// Push the store to the Claude app marketplace repo when one is set up.
+/// Returns false only on a failed sync; not set up → hint (when `hint`) and true.
+fn sync_claude_app(runner: &SystemRunner, hint: bool) -> bool {
+    let store_root = store::store_dir();
+    let Some(cfg) = claude_app::load(&store_root) else {
+        if hint {
+            println!("  – Claude app: not set up (aip setup claude-app <git-url>)");
+        }
+        return true;
+    };
+    println!("→ claude app ← {}", cfg.repo);
+    match claude_app::sync(runner, &store_root, &cfg) {
+        Ok(entries) => {
+            println!("  ✓ pushed {} plugins", entries.len());
+            true
+        }
+        Err(e) => {
+            println!("  ✗ {e:#}");
+            false
+        }
     }
 }
 

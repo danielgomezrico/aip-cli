@@ -10,6 +10,8 @@ Rust CLI (binary `aip`): install and switch Claude / Grok / Pi / Antigravity (`a
 
 `aip setup android|flutter|dart` installs that official skill kit (Android CLI / `npx skills`) globally and into the current project; recorded in `~/.aip-cli/kits.toml`, re-installed by `refresh`. `aip setup npx skills add <source> [--skill x]` does the same for any third-party `npx skills` source (key = source in `kits.toml`). Refresh runs kits (one thread each) and URL-plugin git clones in parallel. Wrappers: `android_cli.rs`, `npx_skills.rs`; orchestration: `skill_kits.rs`.
 
+`aip setup claude-app <git-url>` records a marketplace repo in `~/.aip-cli/claude-app.toml`; `setup claude-app` and every `refresh` rebuild its checkout (`~/.aip-cli/claude-app`: filtered store copies under `plugins/` + generated `marketplace.json`), commit, and push so the Claude desktop app (Git-synced personal marketplace) gets them. Wrapper: `claude_app.rs`.
+
 `aip remove` (names optional — omit to pick several to mark `.aip-removed`; store and, when present, source) writes a gitignored `.aip-removed` in the plugin folder (store copy, and the source folder if run from a plugins repo). `setup` and ingest skip that plugin. Uninstalls from Claude/Codex; does not delete the store copy.
 
 If a directory contains `.aip-removed`, do not install, ingest, audit, evolve, or otherwise mutate that plugin (`steer-plugin-update`, `plugin-auditor`, `plugin-updater`, `plugin-evolver`, and similar). Stop and tell the user. Delete the file only if they explicitly want it reinstalled.

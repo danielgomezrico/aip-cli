@@ -73,6 +73,16 @@ Paste any `npx skills add <source>` line (quoted or not). aip installs it like a
 
 `aip refresh` runs third-party syncs in parallel: one thread per kit / skill source, alongside git clones of URL plugins (store writes and host installs stay sequential).
 
+## Claude desktop app
+
+The Claude app (Cowork) does not read `~/.claude` plugins; it serves plugins from your claude.ai account. aip feeds it through a Git-synced personal marketplace:
+
+```bash
+aip setup claude-app git@github.com:you/aip-plugins.git   # private repo, created empty
+```
+
+aip clones the repo to `~/.aip-cli/claude-app`, copies every store plugin (except `.aip-removed`) to `plugins/<dir>` (dropping `.git`, `node_modules`, `.venv`, `.claude`, `.agents`, symlinks…), writes `.claude-plugin/marketplace.json` (marketplace `aip`), commits, and pushes. Connect the repo once in the app as a personal marketplace (GitHub); every `aip refresh` pushes again and the app syncs. Repo URL lives in `~/.aip-cli/claude-app.toml`. Keep the repo private: it holds your plugins' full content.
+
 `aip mode` with no names enables every store plugin that is not `.aip-removed`.
 Pass names to enable only those. Writes `.aip-cli.toml` unless `--no-save`.
 
