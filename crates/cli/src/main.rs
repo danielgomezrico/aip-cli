@@ -30,11 +30,11 @@ use aip_core::modes::{self, resolve};
 use aip_core::origins;
 use aip_core::remove::{
     expand_remove_names, list_removable, list_removable_for_remove, no_hosts_attempted,
-    parse_remove_selectors, remove_from_hosts_and_registered_agents, RemovablePlugin, RemoveReport,
-    RemoveSelectError, NEITHER_HOST_ERR,
+    parse_remove_selectors, remove_from_hosts_and_registered_agents, HostReads, RemovablePlugin,
+    RemoveReport, RemoveSelectError, NEITHER_HOST_ERR,
 };
 use aip_core::runner::SystemRunner;
-use aip_core::setup::{install_pi_packages, is_linked, run_setup};
+use aip_core::setup::{install_pi_packages, is_linked, pi_registered_paths, run_setup};
 use aip_core::skill_kits::{self, Kit, KitEnv};
 use aip_core::store;
 
@@ -139,7 +139,7 @@ enum Command {
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
-    /// Uninstall plugins from Claude Code and Codex CLI.
+    /// Uninstall plugins from every host (Claude, Codex, Grok, Antigravity, Pi).
     ///
     /// Pass one or more names (store directory, manifest, or name@marketplace).
     /// Omit names to pick plugins to mark `.aip-removed` (store and, when
@@ -1079,8 +1079,10 @@ fn cmd_remove(names: Vec<String>, verbose: bool) -> Result<()> {
         expand_remove_names(&names, &plugins)
     };
 
+    let pi_registered = pi_registered_paths();
     let mut any_hosts = false;
     for name in &names {
+        let mut grok_list = || grok_plugins::capture_list(&cwd);
         let report = remove_from_hosts_and_registered_agents(
             &runner,
             is_on_path,
@@ -1088,6 +1090,10 @@ fn cmd_remove(names: Vec<String>, verbose: bool) -> Result<()> {
             &store_root,
             &cwd,
             &home,
+            HostReads {
+                grok_list: &mut grok_list,
+                pi_registered: &pi_registered,
+            },
         );
         print_remove_report(&report);
         if !no_hosts_attempted(&report) {

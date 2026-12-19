@@ -149,6 +149,29 @@ pub fn replace_plugin<R: CommandRunner + ?Sized>(
     let _ = runner.run(&install_invocation(install_path, cwd));
 }
 
+/// Drop every grok registration of `name`, without reinstalling. `None` when
+/// grok had none; otherwise whether the list ended empty. Bounded like
+/// [`replace_plugin`] so a failing uninstall cannot loop forever.
+pub fn remove_plugin<R: CommandRunner + ?Sized>(
+    runner: &R,
+    name: &str,
+    cwd: &Path,
+    mut read_list: impl FnMut() -> String,
+) -> Option<bool> {
+    let mut remaining = count_registrations(&read_list(), name);
+    if remaining == 0 {
+        return None;
+    }
+    let cap = remaining + 2;
+    let mut attempts = 0;
+    while remaining > 0 && attempts < cap {
+        let _ = runner.run(&uninstall_invocation(name, cwd));
+        attempts += 1;
+        remaining = count_registrations(&read_list(), name);
+    }
+    Some(remaining == 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

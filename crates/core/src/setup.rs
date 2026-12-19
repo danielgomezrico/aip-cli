@@ -185,7 +185,7 @@ pub fn install_pi_packages<R: CommandRunner>(
 }
 
 /// Local package paths pi currently has registered (empty when unreadable).
-fn pi_registered_paths() -> Vec<std::path::PathBuf> {
+pub fn pi_registered_paths() -> Vec<std::path::PathBuf> {
     let Some(home) = dirs::home_dir() else {
         return Vec::new();
     };

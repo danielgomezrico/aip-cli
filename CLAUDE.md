@@ -12,7 +12,7 @@ Rust CLI (binary `aip`): install and switch Claude / Grok / Pi / Antigravity (`a
 
 `aip setup claude-app <git-url>` records a marketplace repo in `~/.aip-cli/claude-app.toml`; `setup claude-app` and every `refresh` rebuild its checkout (`~/.aip-cli/claude-app`: filtered store copies under `plugins/` + generated `marketplace.json`), commit, and push so the Claude desktop app (Git-synced personal marketplace) gets them. Wrapper: `claude_app.rs`.
 
-`aip remove` (names optional — omit to pick several to mark `.aip-removed`; store and, when present, source) writes a gitignored `.aip-removed` in the plugin folder (store copy, and the source folder if run from a plugins repo). `setup` and ingest skip that plugin. Uninstalls from Claude/Codex; does not delete the store copy.
+`aip remove` (names optional — omit to pick several to mark `.aip-removed`; store and, when present, source) writes a gitignored `.aip-removed` in the plugin folder (store copy, and the source folder if run from a plugins repo). `setup` and ingest skip that plugin. Uninstalls from every host (Claude, Codex, Grok, Antigravity, Pi) and drops the Claude/Codex marketplace registrations; does not delete the store copy. Copies uploaded to a claude.ai account ("My Uploads") are out of reach: delete those on claude.ai.
 
 If a directory contains `.aip-removed`, do not install, ingest, audit, evolve, or otherwise mutate that plugin (`steer-plugin-update`, `plugin-auditor`, `plugin-updater`, `plugin-evolver`, and similar). Stop and tell the user. Delete the file only if they explicitly want it reinstalled.
 

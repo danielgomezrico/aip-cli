@@ -52,6 +52,11 @@ pub fn install_plugin<R: CommandRunner + ?Sized>(runner: &R, path: &Path, cwd: &
     let _ = runner.run(&install_invocation(path, cwd));
 }
 
+/// `agy plugin uninstall <name>` — exits 0 even when `name` is absent.
+pub fn uninstall_invocation(name: &str, cwd: &Path) -> Invocation {
+    Invocation::new(PROGRAM, &["plugin", "uninstall", name], cwd)
+}
+
 /// `agy plugin enable|disable <name>`.
 pub fn toggle_invocation(name: &str, enable: bool, cwd: &Path) -> Invocation {
     let verb = if enable { "enable" } else { "disable" };

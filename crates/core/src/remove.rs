@@ -1,17 +1,25 @@
-//! Uninstall a named plugin from Claude Code and Codex CLI.
+//! Uninstall a named plugin from every host (Claude, Codex, Grok, Antigravity, Pi).
 //!
 //! Resolution and host dispatch, then a gitignored `.aip-removed` in each
 //! matching plugin folder so later `setup` / ingest skip it. Does not delete
 //! from the aip-cli store.
 
-use crate::claude_plugins::{resolve_marketplace_name, uninstall_invocation};
-use crate::codex_plugins::{remove_invocation, remove_registered_agents};
+use crate::claude_plugins::{
+    is_installed, marketplace_remove_invocation, resolve_marketplace_name, uninstall_invocation,
+};
+use crate::codex_plugins::{
+    marketplace_remove_invocation as codex_marketplace_remove_invocation, remove_invocation,
+    remove_registered_agents, resolve_codex_marketplace_name,
+};
 use crate::config::find_repo_root;
 use crate::discovery::plugins_root;
+use crate::host_models::{host_stage_dir, Host};
 use crate::manifest::PluginManifest;
 use crate::removed::{is_removed, mark_removed};
 use crate::runner::CommandRunner;
+use crate::runner::Invocation;
 use crate::store::read_plugin_dirs;
+use crate::{antigravity_plugins, grok_plugins};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -354,6 +362,23 @@ where
     }
 }
 
+/// Host state `remove` reads before cleaning up Grok and Pi; injected so tests
+/// never run the real CLIs.
+pub struct HostReads<'a> {
+    /// `grok plugin list` output (re-read after each uninstall).
+    pub grok_list: &'a mut dyn FnMut() -> String,
+    /// Local package paths Pi has registered.
+    pub pi_registered: &'a [PathBuf],
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    canon(a) == canon(b)
+}
+
+/// Full `remove`: Claude/Codex uninstall, then drop their marketplace
+/// registrations, uninstall from Grok / Antigravity / Pi, and clear Codex
+/// agents — so no host keeps serving a `.aip-removed` plugin.
 pub fn remove_from_hosts_and_registered_agents<R, F>(
     runner: &R,
     exists: F,
@@ -361,15 +386,78 @@ pub fn remove_from_hosts_and_registered_agents<R, F>(
     store_root: &Path,
     cwd: &Path,
     home: &Path,
+    reads: HostReads<'_>,
 ) -> RemoveReport
 where
     R: CommandRunner + ?Sized,
     F: Fn(&str) -> bool,
 {
-    let dir_name = find_plugin_dir(name, store_root)
-        .map(|dir| file_name(&dir).to_string())
+    let store_dir = find_plugin_dir(name, store_root);
+    let dir_name = store_dir
+        .as_deref()
+        .map(|dir| file_name(dir).to_string())
         .unwrap_or_else(|| lookup_token(name).to_string());
-    let report = remove_from_hosts(runner, exists, name, store_root, cwd);
+    let mut report = remove_from_hosts(runner, &exists, name, store_root, cwd);
+    let manifest = lookup_token(&report.spec).to_string();
+    let spec_marketplace = report.spec.rsplit_once('@').map(|(_, m)| m.to_string());
+
+    // Uninstall alone leaves the marketplace registered (still listed by the host).
+    if exists("claude") {
+        if let Some(m) = &spec_marketplace {
+            let _ = runner.run(&marketplace_remove_invocation(m, cwd));
+            // `uninstall` exits 1 for a plugin that was already gone: the goal
+            // state (not installed) holds, so report success.
+            if !is_installed(home, &manifest, m) {
+                for a in report.attempts.iter_mut().filter(|a| a.program == "claude") {
+                    a.success = true;
+                }
+            }
+        }
+    }
+    if exists("codex") {
+        let m = match &store_dir {
+            Some(dir) => Some(resolve_codex_marketplace_name(dir, &dir_name)),
+            None => spec_marketplace.clone(),
+        };
+        if let Some(m) = m {
+            let _ = runner.run(&codex_marketplace_remove_invocation(&m, cwd));
+        }
+    }
+    if exists("grok") {
+        if let Some(success) = grok_plugins::remove_plugin(runner, &manifest, cwd, reads.grok_list)
+        {
+            report.attempts.push(HostAttempt {
+                program: "grok",
+                success,
+            });
+        }
+    }
+    if exists(antigravity_plugins::PROGRAM) && antigravity_plugins::is_installed(home, &manifest) {
+        let inv = antigravity_plugins::uninstall_invocation(&manifest, cwd);
+        let success = runner.run(&inv).map(|o| o.success).unwrap_or(false);
+        report.attempts.push(HostAttempt {
+            program: antigravity_plugins::PROGRAM,
+            success,
+        });
+    }
+    if exists("pi") {
+        let candidates = [
+            store_root.join(&dir_name),
+            host_stage_dir(store_root, Host::Pi, &dir_name),
+        ];
+        for path in candidates
+            .iter()
+            .filter(|c| reads.pi_registered.iter().any(|r| same_path(c, r)))
+        {
+            let p = path.to_string_lossy();
+            let inv = Invocation::new("pi", &["remove", &p], cwd);
+            let success = runner.run(&inv).map(|o| o.success).unwrap_or(false);
+            report.attempts.push(HostAttempt {
+                program: "pi",
+                success,
+            });
+        }
+    }
     let _ = remove_registered_agents(home, &dir_name);
     report
 }
@@ -494,6 +582,131 @@ mod tests {
     }
 
     #[test]
+    fn remove_also_drops_claude_marketplace_registration() {
+        let store = TempDir::new().unwrap();
+        write_store_plugin(store.path(), "dev-ops", "dev-ops", Some("dev-ops"));
+        let home = store.path().join("home");
+        let runner = RecordingRunner::new();
+        let mut grok = String::new;
+        remove_from_hosts_and_registered_agents(
+            &runner,
+            |p| p == "claude",
+            "dev-ops",
+            store.path(),
+            Path::new("/cwd"),
+            &home,
+            HostReads {
+                grok_list: &mut grok,
+                pi_registered: &[],
+            },
+        );
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].args, ["plugin", "uninstall", "dev-ops@dev-ops"]);
+        assert_eq!(
+            calls[1].args,
+            ["plugin", "marketplace", "remove", "dev-ops"]
+        );
+    }
+
+    #[test]
+    fn remove_cleans_every_host_that_still_serves_the_plugin() {
+        let tmp = TempDir::new().unwrap();
+        let store = tmp.path().join("store");
+        let home = tmp.path().join("home");
+        write_store_plugin(&store, "dev-ops", "dev-ops", Some("dev-ops"));
+        let pi_stage = host_stage_dir(&store, Host::Pi, "dev-ops");
+        std::fs::create_dir_all(&pi_stage).unwrap();
+        std::fs::create_dir_all(antigravity_plugins::plugins_dir(&home).join("dev-ops")).unwrap();
+        // Grok lists one registration, then none once uninstalled.
+        let mut reads = 0;
+        let mut grok = || {
+            reads += 1;
+            if reads == 1 {
+                "dev-ops-1: dev-ops [local: /s/dev-ops]".to_string()
+            } else {
+                String::new()
+            }
+        };
+        let runner = RecordingRunner::new();
+        let report = remove_from_hosts_and_registered_agents(
+            &runner,
+            both_on_path,
+            "dev-ops",
+            &store,
+            Path::new("/cwd"),
+            &home,
+            HostReads {
+                grok_list: &mut grok,
+                pi_registered: std::slice::from_ref(&pi_stage),
+            },
+        );
+        let lines: Vec<String> = runner.calls().iter().map(|c| c.display()).collect();
+        let pi_line = format!("pi remove {}", pi_stage.display());
+        let expected = [
+            "claude plugin uninstall dev-ops@dev-ops",
+            "codex plugin remove dev-ops@dev-ops",
+            "claude plugin marketplace remove dev-ops",
+            "codex plugin marketplace remove dev-ops",
+            "grok plugin uninstall dev-ops --confirm",
+            "agy plugin uninstall dev-ops",
+            pi_line.as_str(),
+        ];
+        assert_eq!(lines, expected);
+        let hosts: Vec<_> = report.attempts.iter().map(|a| a.program).collect();
+        assert_eq!(hosts, ["claude", "codex", "grok", "agy", "pi"]);
+        assert!(report.attempts.iter().all(|a| a.success));
+    }
+
+    #[test]
+    fn already_uninstalled_claude_plugin_reports_success() {
+        let tmp = TempDir::new().unwrap();
+        let store = tmp.path().join("store");
+        let home = tmp.path().join("home");
+        write_store_plugin(&store, "dev-ops", "dev-ops", Some("dev-ops"));
+        let runner = RecordingRunner::failing(|inv| inv.args.iter().any(|a| a == "uninstall"));
+        let mut grok = String::new;
+        let report = remove_from_hosts_and_registered_agents(
+            &runner,
+            |p| p == "claude",
+            "dev-ops",
+            &store,
+            Path::new("/cwd"),
+            &home,
+            HostReads {
+                grok_list: &mut grok,
+                pi_registered: &[],
+            },
+        );
+        assert_eq!(report.attempts.len(), 1);
+        assert!(report.attempts[0].success);
+    }
+
+    #[test]
+    fn remove_skips_hosts_without_the_plugin() {
+        let tmp = TempDir::new().unwrap();
+        let store = tmp.path().join("store");
+        let home = tmp.path().join("home");
+        write_store_plugin(&store, "dev-ops", "dev-ops", Some("dev-ops"));
+        let runner = RecordingRunner::new();
+        let mut grok = String::new;
+        let report = remove_from_hosts_and_registered_agents(
+            &runner,
+            |p| p != "claude" && p != "codex",
+            "dev-ops",
+            &store,
+            Path::new("/cwd"),
+            &home,
+            HostReads {
+                grok_list: &mut grok,
+                pi_registered: &[],
+            },
+        );
+        assert!(runner.calls().is_empty());
+        assert!(no_hosts_attempted(&report));
+    }
+
+    #[test]
     fn remove_with_codex_agents_reaches_owned_agent_cleanup() {
         let tmp = TempDir::new().unwrap();
         let home = tmp.path().join("home");
@@ -514,6 +727,7 @@ mod tests {
         )
         .unwrap();
 
+        let mut grok = String::new;
         let report = remove_from_hosts_and_registered_agents(
             &RecordingRunner::new(),
             both_on_path,
@@ -521,6 +735,10 @@ mod tests {
             &store,
             Path::new("/cwd"),
             &home,
+            HostReads {
+                grok_list: &mut grok,
+                pi_registered: &[],
+            },
         );
 
         assert_eq!(report.spec, "flutter@flutter");
