@@ -239,6 +239,19 @@ pub fn ingest_url<R: CommandRunner + ?Sized>(
     plugins_root: &Path,
     runner: &R,
 ) -> std::io::Result<Ingested> {
+    let clone = clone_url(url, runner)?;
+    place_clone(&clone.checkout, url, plugins_root)
+}
+
+/// A temporary shallow clone of a URL; the checkout is deleted on drop.
+pub struct UrlClone {
+    _tmp: tempfile::TempDir,
+    pub checkout: PathBuf,
+}
+
+/// `git clone --depth 1 url` into a fresh temp dir. Touches no store state,
+/// so several clones can run in parallel before a sequential [`place_clone`].
+pub fn clone_url<R: CommandRunner + ?Sized>(url: &str, runner: &R) -> std::io::Result<UrlClone> {
     let tmp = tempfile::tempdir()?;
     // Name the checkout after the repo so a plugin living at the repo root keeps
     // a meaningful store name instead of a placeholder like "checkout".
@@ -247,7 +260,10 @@ pub fn ingest_url<R: CommandRunner + ?Sized>(
     if !out.success {
         return Err(std::io::Error::other(format!("git clone failed for {url}")));
     }
-    place_clone(&checkout, url, plugins_root)
+    Ok(UrlClone {
+        _tmp: tmp,
+        checkout,
+    })
 }
 
 #[cfg(test)]

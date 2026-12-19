@@ -19,7 +19,10 @@ use aip_core::hook::{
     content_hash, find_marker, load_applied_hash, save_applied_hash, Marker, MarkerTarget,
     TrustStore,
 };
-use aip_core::ingest::{ingest_folder_with, ingest_url, is_git_url, refresh_from_origin, Ingested};
+use aip_core::ingest::{
+    clone_url, ingest_folder_with, ingest_url, is_git_url, place_clone, refresh_from_origin,
+    Ingested, UrlClone,
+};
 use aip_core::manifest::PluginManifest;
 use aip_core::mode_apply::{apply_targets, available, is_on_path, Target, ALL_TARGETS};
 use aip_core::modes::{self, resolve};
@@ -64,11 +67,21 @@ enum Command {
     /// `android`, `flutter`, or `dart` instead installs that official skill kit
     /// (Android CLI / `npx skills`) globally and into the current project;
     /// `refresh` keeps it updated. Use `./android` for a folder named android.
+    ///
+    /// An `npx skills add <owner/repo> [--skill <name>...]` line (quoted or
+    /// not) installs that third-party skill set the same way and records it,
+    /// so `refresh` re-runs it to update.
     #[command(visible_alias = "s")]
     Setup {
-        /// Local folder, git URL, or kit (`android`, `flutter`, `dart`).
-        #[arg(value_name = "SOURCE")]
-        source: Option<String>,
+        /// Local folder, git URL, kit (`android`, `flutter`, `dart`), or an
+        /// `npx skills add <source>` line.
+        #[arg(
+            value_name = "SOURCE",
+            num_args = 0..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true
+        )]
+        source: Vec<String>,
         /// Repo root (defaults to discovery from the current directory).
         #[arg(long)]
         repo: Option<PathBuf>,
@@ -189,8 +202,30 @@ fn resolve_repo(repo: Option<PathBuf>) -> Result<PathBuf> {
     })
 }
 
-fn cmd_setup(repo: Option<PathBuf>, source: Option<String>, verbose: bool) -> Result<()> {
-    if let Some(kit) = source.as_deref().and_then(Kit::parse) {
+/// What `aip setup <SOURCE...>` names: a kit (official or `npx skills add`
+/// line), a folder/URL, or nothing.
+fn parse_setup_source(source: &[String]) -> Result<(Option<Kit>, Option<String>)> {
+    if let [one] = source {
+        if let Some(kit) = Kit::parse(one) {
+            return Ok((Some(kit), None));
+        }
+    }
+    if let Some(kit) = Kit::parse_npx_args(source)? {
+        return Ok((Some(kit), None));
+    }
+    match source {
+        [] => Ok((None, None)),
+        [one] => Ok((None, Some(one.clone()))),
+        many => Err(anyhow!(
+            "expected one folder, git URL, kit, or `npx skills add <source>` line; got `{}`",
+            many.join(" ")
+        )),
+    }
+}
+
+fn cmd_setup(repo: Option<PathBuf>, source: Vec<String>, verbose: bool) -> Result<()> {
+    let (kit, source) = parse_setup_source(&source)?;
+    if let Some(kit) = kit {
         return cmd_setup_kit(kit, verbose);
     }
     // If a source is provided, ingest it first with automatic overwrite.
@@ -639,8 +674,8 @@ fn cmd_setup_kit(kit: Kit, verbose: bool) -> Result<()> {
         kit.name(),
         project.display()
     );
-    let steps = skill_kits::install(kit, std::slice::from_ref(&project), &env, &runner)?;
-    skill_kits::record(&store::store_dir(), kit, Some(&project))?;
+    let steps = skill_kits::install(&kit, std::slice::from_ref(&project), &env, &runner)?;
+    skill_kits::record(&store::store_dir(), &kit, Some(&project))?;
     if print_kit_steps(&steps) {
         Ok(())
     } else {
@@ -648,42 +683,91 @@ fn cmd_setup_kit(kit: Kit, verbose: bool) -> Result<()> {
     }
 }
 
-/// Re-run every recorded kit install (filtered by `names` when given).
-/// Returns false when any step failed.
-fn refresh_kits(names: &[String], verbose: bool) -> Result<bool> {
-    let runner = SystemRunner { verbose };
-    let mut ok = true;
-    for (kit, projects) in skill_kits::recorded(&store::store_dir()) {
-        if !names.is_empty() && !names.iter().any(|n| n == kit.name()) {
-            continue;
-        }
+/// Re-run every recorded kit install (filtered by `names` when given), one
+/// thread per kit. Returns `(all ok, report)`; the report is printed by the
+/// caller so parallel kits never interleave their lines.
+fn refresh_kits(
+    jobs: Vec<(Kit, Vec<PathBuf>)>,
+    env: &KitEnv,
+    runner: &SystemRunner,
+) -> (bool, String) {
+    use std::fmt::Write as _;
+    let mut report = String::new();
+    let mut live_jobs = Vec::new();
+    let mut gone_by_kit = Vec::new();
+    for (kit, projects) in jobs {
         let (live, gone): (Vec<PathBuf>, Vec<PathBuf>) =
             projects.into_iter().partition(|p| p.is_dir());
-        println!("→ refresh {} skills", kit.name());
-        for p in &gone {
-            println!("  – {}: missing, skipped", p.display());
+        gone_by_kit.push(gone);
+        live_jobs.push((kit, live));
+    }
+    let results = skill_kits::install_parallel(&live_jobs, env, runner);
+    let mut ok = true;
+    for (((kit, _), gone), res) in live_jobs.iter().zip(&gone_by_kit).zip(results) {
+        let _ = writeln!(report, "→ refresh {} skills", kit.name());
+        for p in gone {
+            let _ = writeln!(report, "  – {}: missing, skipped", p.display());
         }
-        match skill_kits::install(kit, &live, &kit_env(cwd()?)?, &runner) {
-            Ok(steps) => ok &= print_kit_steps(&steps),
+        match res {
+            Ok(steps) => {
+                for st in &steps {
+                    let _ = writeln!(report, "  {} {}", if st.ok { "✓" } else { "✗" }, st.label);
+                }
+                ok &= steps.iter().all(|st| st.ok);
+            }
             Err(e) => {
-                println!("  ✗ {e}");
+                let _ = writeln!(report, "  ✗ {e}");
                 ok = false;
             }
         }
     }
-    Ok(ok)
+    (ok, report)
 }
 
 fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
-    let kits_ok = refresh_kits(&names, verbose)?;
+    let recorded = skill_kits::recorded(&store::store_dir());
+    let kit_names: Vec<String> = recorded.iter().map(|(k, _)| k.name().to_string()).collect();
+    let jobs: Vec<(Kit, Vec<PathBuf>)> = recorded
+        .into_iter()
+        .filter(|(k, _)| names.is_empty() || names.iter().any(|n| n == k.name()))
+        .collect();
+    let env = kit_env(cwd()?)?;
+    let runner = SystemRunner { verbose };
+    // Third-party syncs (kits via npx/android, plugins via git) run in
+    // parallel: kits on their own threads while plugins refresh here.
+    let (kits_ok, plugins) = std::thread::scope(|s| {
+        let kits = (!jobs.is_empty()).then(|| s.spawn(|| refresh_kits(jobs, &env, &runner)));
+        let plugins = refresh_plugins(&names, &kit_names, &runner);
+        let kits_ok = match kits.map(|h| h.join()) {
+            None => true,
+            Some(Ok((ok, report))) => {
+                print!("{report}");
+                ok
+            }
+            Some(Err(_)) => {
+                println!("  ✗ skill kit refresh panicked");
+                false
+            }
+        };
+        (kits_ok, plugins)
+    });
+    let plugins_ok = plugins?;
+    match (kits_ok, plugins_ok) {
+        (true, true) => Ok(()),
+        (false, _) => Err(anyhow!("one or more skill kits failed to refresh")),
+        (_, false) => Err(anyhow!("one or more plugins failed to refresh")),
+    }
+}
+
+/// Recopy store plugins from their last source. Git sources are cloned in
+/// parallel first; store writes and host syncs then run one plugin at a time.
+/// Returns false when any plugin failed.
+fn refresh_plugins(names: &[String], kit_names: &[String], runner: &SystemRunner) -> Result<bool> {
     let store_root = store::plugins_dir();
     let cwd = cwd()?;
     let plugins = list_removable(&store_root);
-    let kit_names: Vec<String> = skill_kits::recorded(&store::store_dir())
-        .into_iter()
-        .map(|(k, _)| k.name().to_string())
-        .collect();
-    // Names that are only a kit (no store plugin by that name) were handled above.
+    // Names that are only a kit (no store plugin by that name) are handled by
+    // the kit refresh.
     let plugin_names: Vec<String> = names
         .iter()
         .filter(|n| {
@@ -699,36 +783,40 @@ fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
             println!("(no plugins in {})", store_root.display());
             println!("  ingest some with: aip setup <folder-or-git-url>");
         }
-        return if kits_ok {
-            Ok(())
-        } else {
-            Err(anyhow!("one or more skill kits failed to refresh"))
-        };
+        return Ok(true);
     }
     let names = if plugin_names.is_empty() {
         plugins.iter().map(|p| p.dir_name.clone()).collect()
     } else {
         expand_remove_names(&plugin_names, &plugins)
     };
-    let mut failed = !kits_ok;
 
-    let runner = SystemRunner { verbose };
     let home = dirs::home_dir().ok_or_else(|| anyhow!("cannot determine home directory"))?;
+    let sources: Vec<(String, Option<String>)> = names
+        .iter()
+        .map(|n| (n.clone(), origins::resolve_origin(n, &store_root, &cwd)))
+        .collect();
+    let mut clones = prefetch_clones(&sources, runner);
+    let mut failed = false;
     let mut any = false;
-    for name in &names {
-        if origins::resolve_origin(name, &store_root, &cwd).is_none() {
+    for (name, source) in &sources {
+        let Some(source) = source else {
             println!("  – {name}: no last source (run `aip setup <folder>` once)");
             continue;
-        }
+        };
         any = true;
-        match refresh_from_origin(name, &store_root, &cwd, &runner) {
+        let res = match clones.remove(name) {
+            Some(clone) => clone.and_then(|c| place_clone(&c.checkout, source, &store_root)),
+            None => refresh_from_origin(name, &store_root, &cwd, runner),
+        };
+        match res {
             Ok(ingested) => {
                 println!(
                     "→ refresh {} ← {}",
                     ingested.name,
                     display_source(&ingested.source)
                 );
-                sync_ingested(&runner, &home, &store_root, &ingested);
+                sync_ingested(runner, &home, &store_root, &ingested);
             }
             Err(e) => {
                 println!("  ✗ {name}: {e}");
@@ -745,11 +833,32 @@ fn cmd_refresh(names: Vec<String>, verbose: bool) -> Result<()> {
             "(no last source recorded — run `aip setup <folder>` once, or run from the plugins repo)"
         );
     }
-    if failed {
-        Err(anyhow!("one or more plugins failed to refresh"))
-    } else {
-        Ok(())
-    }
+    Ok(!failed)
+}
+
+/// Clone every git-URL source in parallel, keyed by plugin name.
+fn prefetch_clones(
+    sources: &[(String, Option<String>)],
+    runner: &SystemRunner,
+) -> std::collections::HashMap<String, std::io::Result<UrlClone>> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = sources
+            .iter()
+            .filter_map(|(name, src)| {
+                let url = src.as_deref().filter(|u| is_git_url(u))?;
+                Some((name.clone(), s.spawn(move || clone_url(url, runner))))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|(name, h)| {
+                let res = h
+                    .join()
+                    .unwrap_or_else(|_| Err(std::io::Error::other("git clone thread panicked")));
+                (name, res)
+            })
+            .collect()
+    })
 }
 
 fn cmd_list_plugins() -> Result<()> {
@@ -983,18 +1092,54 @@ mod tests {
         }
     }
 
+    fn setup_source(args: &[&str]) -> (Vec<String>, Option<PathBuf>) {
+        let mut argv = vec!["aip", "setup"];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv).unwrap().command {
+            Some(Command::Setup { source, repo }) => (source, repo),
+            _ => panic!("expected Setup"),
+        }
+    }
+
     #[test]
     fn setup_parses_kit_names() {
         for kit in ["android", "flutter", "dart"] {
-            let cli = Cli::try_parse_from(["aip", "setup", kit]).unwrap();
-            match cli.command {
-                Some(Command::Setup { source, .. }) => {
-                    assert_eq!(source.as_deref().and_then(Kit::parse), Kit::parse(kit))
-                }
-                _ => panic!("expected Setup"),
-            }
+            let (source, _) = setup_source(&[kit]);
+            let (got, folder) = parse_setup_source(&source).unwrap();
+            assert_eq!(got, Kit::parse(kit));
+            assert!(folder.is_none());
         }
-        assert!(Kit::parse("./android").is_none());
+        let (got, folder) = parse_setup_source(&["./android".into()]).unwrap();
+        assert!(got.is_none());
+        assert_eq!(folder.as_deref(), Some("./android"));
+    }
+
+    #[test]
+    fn setup_parses_npx_skills_line_quoted_or_not() {
+        let want = Kit::Npx {
+            source: "o/r".into(),
+            skills: vec!["x".into()],
+        };
+        let (source, _) = setup_source(&["npx", "skills", "add", "o/r", "--skill", "x", "-g"]);
+        assert_eq!(parse_setup_source(&source).unwrap().0, Some(want.clone()));
+        let (source, _) = setup_source(&["npx skills add o/r --skill x"]);
+        assert_eq!(parse_setup_source(&source).unwrap().0, Some(want));
+    }
+
+    #[test]
+    fn setup_repo_flag_before_source_and_empty() {
+        let (source, repo) = setup_source(&["--repo", "/r"]);
+        assert!(source.is_empty());
+        assert_eq!(repo, Some(PathBuf::from("/r")));
+        assert_eq!(parse_setup_source(&source).unwrap(), (None, None));
+        let (source, repo) = setup_source(&["--repo", "/r", "./p"]);
+        assert_eq!(source, ["./p"]);
+        assert!(repo.is_some());
+    }
+
+    #[test]
+    fn setup_rejects_extra_words() {
+        assert!(parse_setup_source(&["a".into(), "b".into()]).is_err());
     }
 
     #[test]
@@ -1094,10 +1239,7 @@ mod tests {
             .unwrap();
         match cli.command {
             Some(Command::Setup { source, .. }) => {
-                assert_eq!(
-                    source.as_deref(),
-                    Some("https://github.com/zooperfun/turtleneck")
-                );
+                assert_eq!(source, ["https://github.com/zooperfun/turtleneck"]);
             }
             _ => panic!("expected Setup"),
         }

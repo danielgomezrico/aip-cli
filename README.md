@@ -62,6 +62,17 @@ aip setup dart      # npx skills add dart-lang/skills
 
 Each installs every official skill globally and into the current project (repo root), for the detected agents (Claude, Codex, Pi, Grok; flutter/dart also Antigravity). The Android CLI is installed with Google's per-user script when missing. Kits and projects are recorded in `~/.aip-cli/kits.toml`; `aip refresh` (or bare `aip`) reinstalls them at the latest version. `refresh android` refreshes just that kit. Use `setup ./android` for a folder named `android`.
 
+### Third-party skill sets (`npx skills add`)
+
+```bash
+aip setup npx skills add vercel-labs/agent-skills
+aip setup "npx skills add owner/repo --skill frontend-design --skill skill-creator"
+```
+
+Paste any `npx skills add <source>` line (quoted or not). aip installs it like a kit (globally + current project, detected agents; `-g`/`-a`/`-y` in the line are ignored) and records the source and `--skill` filter in `kits.toml`. `aip refresh` re-runs it to update; `aip refresh owner/repo` refreshes just that one. Re-running setup with a different `--skill` list replaces the recorded filter.
+
+`aip refresh` runs third-party syncs in parallel: one thread per kit / skill source, alongside git clones of URL plugins (store writes and host installs stay sequential).
+
 `aip mode` with no names enables every store plugin that is not `.aip-removed`.
 Pass names to enable only those. Writes `.aip-cli.toml` unless `--no-save`.
 
