@@ -71,5 +71,11 @@
 # - linear.api_key  → use LINEAR_API_KEY env var instead
 # - github.token    → use GITHUB_TOKEN env var instead
 
+backup:
+  enabled: true
+
+dolt:
+  auto-push: true
+
 sync:
-    remote: "git+ssh://git@github.com/danielgomezrico/aip-cli.git"
+  remote: "git+ssh://git@github.com/Echo-Effects/projects-tasks-dolt.git"
