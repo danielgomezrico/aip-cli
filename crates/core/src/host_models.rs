@@ -422,11 +422,15 @@ fn pi_skill_name(plugin: &str, skill: &str) -> String {
     let skill = pi_name_part(skill);
     let plugin = if plugin.is_empty() { "plugin" } else { &plugin };
     let skill = if skill.is_empty() { "skill" } else { &skill };
-    let scoped = if skill == plugin || skill.starts_with(&format!("{plugin}-")) {
+    // Namespace staged Pi plugin skills under `aip-` so they cannot collide
+    // with official `~/.agents/skills/` kits (e.g. `flutter-*`) that share
+    // the same `<plugin>-<skill>` naming convention.
+    let base = if skill == plugin || skill.starts_with(&format!("{plugin}-")) {
         skill.to_string()
     } else {
         format!("{plugin}-{skill}")
     };
+    let scoped = format!("aip-{base}");
     if scoped.len() <= 64 {
         return scoped;
     }
@@ -915,7 +919,7 @@ mod tests {
         copy_dir_all(&source, &staged).unwrap();
         prepare_pi_package(&staged, "investigation", &pi_catalog());
         let rewritten = std::fs::read_to_string(staged.join("skills/nested/SKILL.md")).unwrap();
-        assert!(rewritten.contains("name: investigation-nested"));
+        assert!(rewritten.contains("name: aip-investigation-nested"));
         assert!(rewritten.contains("description: \"Use when task: details include colon\""));
         assert_eq!(std::fs::read_to_string(skill).unwrap(), text);
     }
@@ -926,16 +930,16 @@ mod tests {
         let flutter = normalize_pi_skill(skill, "flutter", "code-critic").unwrap();
         let frontend = normalize_pi_skill(skill, "frontend", "code-critic").unwrap();
         let native = normalize_pi_skill(skill, "frontend-native", "code-critic").unwrap();
-        assert!(flutter.contains("name: flutter-code-critic"));
-        assert!(frontend.contains("name: frontend-code-critic"));
-        assert!(native.contains("name: frontend-native-code-critic"));
+        assert!(flutter.contains("name: aip-flutter-code-critic"));
+        assert!(frontend.contains("name: aip-frontend-code-critic"));
+        assert!(native.contains("name: aip-frontend-native-code-critic"));
     }
 
     #[test]
     fn pi_scopes_skills_without_declared_names() {
         let skill = "---\ndescription: Reviews code\n---\n";
         let rewritten = normalize_pi_skill(skill, "frontend", "code-critic").unwrap();
-        assert!(rewritten.starts_with("---\nname: frontend-code-critic\n"));
+        assert!(rewritten.starts_with("---\nname: aip-frontend-code-critic\n"));
     }
 
     #[test]
@@ -945,6 +949,6 @@ mod tests {
         let first = pi_skill_name(plugin, skill);
         assert_eq!(first, pi_skill_name(plugin, skill));
         assert!(first.len() <= 64);
-        assert!(first.starts_with("very-long-plugin"));
+        assert!(first.starts_with("aip-very-long-plugin"));
     }
 }
