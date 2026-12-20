@@ -18,15 +18,19 @@ pub enum Target {
     /// Antigravity CLI (`agy`) — `agy plugin enable|disable`; plugins it lacks
     /// are installed from the store first.
     Antigravity,
+    /// OpenClaw CLI (`openclaw`) — `openclaw plugins enable|disable`; plugins it
+    /// lacks are staged (with `agents/*.md` promoted to `SKILL.md`) and installed first.
+    OpenClaw,
 }
 
 /// Every AI agent the CLI can drive. A mode is applied to all of these that are
 /// actually installed, so the user never has to pick one.
-pub const ALL_TARGETS: [Target; 4] = [
+pub const ALL_TARGETS: [Target; 5] = [
     Target::ClaudeCode,
     Target::Grok,
     Target::Pi,
     Target::Antigravity,
+    Target::OpenClaw,
 ];
 
 impl Target {
@@ -37,6 +41,7 @@ impl Target {
             Target::Grok => "grok",
             Target::Pi => "pi",
             Target::Antigravity => crate::antigravity_plugins::PROGRAM,
+            Target::OpenClaw => crate::openclaw_plugins::PROGRAM,
         }
     }
 
@@ -47,10 +52,11 @@ impl Target {
             Target::Grok => "grok",
             Target::Pi => "pi",
             Target::Antigravity => "antigravity",
+            Target::OpenClaw => "openclaw",
         }
     }
 
-    /// Parse a target from its key (`claude` / `grok` / `pi` / `antigravity`).
+    /// Parse a target from its key (`claude` / `grok` / `pi` / `antigravity` / `openclaw`).
     pub fn parse(s: &str) -> Option<Target> {
         <Target as ArgEnum>::parse(s)
     }
@@ -62,6 +68,7 @@ impl Target {
             Target::Grok => "mode-grok",
             Target::Pi => "mode-pi",
             Target::Antigravity => "mode-antigravity",
+            Target::OpenClaw => "mode-openclaw",
         }
     }
 }
@@ -73,6 +80,7 @@ impl ArgEnum for Target {
             "grok" => Some(Target::Grok),
             "pi" => Some(Target::Pi),
             "antigravity" | "agy" => Some(Target::Antigravity),
+            "openclaw" | "claw" => Some(Target::OpenClaw),
             _ => None,
         }
     }
@@ -133,6 +141,12 @@ pub fn apply_mode<R: CommandRunner + Send + Sync + ?Sized>(
             let home = dirs::home_dir().unwrap_or_default();
             apply_mode_antigravity(resolution, cwd, runner, |name| {
                 crate::antigravity_plugins::is_installed(&home, name)
+            })
+        }
+        Target::OpenClaw => {
+            let home = dirs::home_dir().unwrap_or_default();
+            apply_mode_openclaw(resolution, cwd, runner, |id| {
+                crate::openclaw_plugins::is_installed(&home, id)
             })
         }
         Target::ClaudeCode | Target::Grok => apply_mode_plugin_cli(resolution, target, cwd, runner),
@@ -204,6 +218,40 @@ fn apply_mode_antigravity<R: CommandRunner + Send + Sync + ?Sized>(
         .map(|plugin| {
             let enable = on.contains(&plugin);
             let outcome = runner.run(&agy::toggle_invocation(&plugin, enable, cwd))?;
+            Ok(Action {
+                plugin,
+                enable,
+                success: outcome.success,
+            })
+        })
+        .collect()
+}
+
+/// OpenClaw path: stage and install desired store plugins `openclaw` lacks,
+/// then `openclaw plugins enable|disable` sequentially (each rewrites
+/// `~/.openclaw/openclaw.json`).
+fn apply_mode_openclaw<R: CommandRunner + Send + Sync + ?Sized>(
+    resolution: &Resolution,
+    cwd: &Path,
+    runner: &R,
+    installed: impl Fn(&str) -> bool,
+) -> std::io::Result<Vec<Action>> {
+    use crate::openclaw_plugins as oc;
+    let (on, _off) = resolution.partition();
+    let store = store::plugins_dir();
+    for plugin in &on {
+        let pdir = store.join(plugin);
+        let id = oc::resolve_plugin_id(&pdir, plugin);
+        if pdir.is_dir() && !installed(&id) {
+            oc::install_plugin(runner, &store, &pdir, plugin, cwd);
+        }
+    }
+    crate::modes::all_plugins()
+        .into_iter()
+        .map(|plugin| {
+            let enable = on.contains(&plugin);
+            let id = oc::resolve_plugin_id(&store.join(&plugin), &plugin);
+            let outcome = runner.run(&oc::toggle_invocation(&id, enable, cwd))?;
             Ok(Action {
                 plugin,
                 enable,
@@ -507,6 +555,41 @@ mod tests {
     }
 
     #[test]
+    fn openclaw_installs_only_missing_staged_then_toggles() {
+        let tmp = fixture_store(&["apple", "frontend"]);
+        store::with_store_dir(tmp.path(), || {
+            let res = resolve("apple frontend").unwrap();
+            let runner = RecordingRunner::new();
+            let cwd = PathBuf::from("/repo");
+            let actions = apply_mode_openclaw(&res, &cwd, &runner, |n| n == "frontend").unwrap();
+            let lines = runner.lines();
+            let installs: Vec<&String> = lines
+                .iter()
+                .filter(|l| l.starts_with("openclaw plugins install "))
+                .collect();
+            assert_eq!(installs.len(), 1);
+            assert!(
+                installs[0].ends_with("/.hosts/openclaw/apple"),
+                "{installs:?}"
+            );
+            assert!(
+                lines.contains(&"openclaw plugins enable --accept-capabilities apple".to_string())
+            );
+            assert!(lines
+                .contains(&"openclaw plugins enable --accept-capabilities frontend".to_string()));
+            assert!(actions.iter().all(|a| a.enable && a.success));
+        });
+    }
+
+    #[test]
+    fn openclaw_parses_aliases() {
+        assert_eq!(Target::parse("OpenClaw"), Some(Target::OpenClaw));
+        assert_eq!(Target::parse("claw"), Some(Target::OpenClaw));
+        assert_eq!(Target::OpenClaw.program(), "openclaw");
+        assert_eq!(Target::OpenClaw.key(), "openclaw");
+    }
+
+    #[test]
     fn apply_targets_hits_every_agent() {
         // apply_targets uses rayon; thread-local store override does not
         // cross worker threads. Drive each agent on this thread instead.
@@ -518,21 +601,25 @@ mod tests {
             let reports: Vec<TargetReport> = ALL_TARGETS
                 .iter()
                 .map(|&target| {
-                    // Antigravity: pretend nothing is installed (no real $HOME read).
+                    // Antigravity/OpenClaw: pretend nothing is installed (no real $HOME read).
                     let actions = match target {
                         Target::Antigravity => {
                             apply_mode_antigravity(&res, &cwd, &runner, |_| false).unwrap()
+                        }
+                        Target::OpenClaw => {
+                            apply_mode_openclaw(&res, &cwd, &runner, |_| false).unwrap()
                         }
                         _ => apply_mode(&res, target, &cwd, &runner).unwrap(),
                     };
                     TargetReport { target, actions }
                 })
                 .collect();
-            assert_eq!(reports.len(), 4);
+            assert_eq!(reports.len(), 5);
             assert_eq!(reports[0].target, Target::ClaudeCode);
             assert_eq!(reports[1].target, Target::Grok);
             assert_eq!(reports[2].target, Target::Pi);
             assert_eq!(reports[3].target, Target::Antigravity);
+            assert_eq!(reports[4].target, Target::OpenClaw);
 
             let store_plugins = store::plugins_dir();
             let (on, _) = res.partition();
@@ -548,9 +635,10 @@ mod tests {
             let pi_removes = n - on.len();
             let pi_calls = pi_installs + pi_removes;
             let agy_installs = grok_preinstalls;
+            let oc_installs = grok_preinstalls;
             assert_eq!(
                 runner.lines().len(),
-                n + n + grok_preinstalls + pi_calls + n + agy_installs
+                n + n + grok_preinstalls + pi_calls + n + agy_installs + n + oc_installs
             );
 
             assert!(runner
@@ -560,6 +648,9 @@ mod tests {
                 .lines()
                 .contains(&"grok plugin enable apple".to_string()));
             assert!(runner.lines().iter().any(|l| l.starts_with("pi ")));
+            assert!(runner
+                .lines()
+                .contains(&"openclaw plugins enable --accept-capabilities apple".to_string()));
         });
     }
 

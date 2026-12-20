@@ -1,4 +1,4 @@
-//! `aip` — install and switch Claude Code / Grok / Antigravity plugins.
+//! `aip` — install and switch Claude Code / Grok / Antigravity / OpenClaw plugins.
 //!
 //! This binary is intentionally thin: argument parsing and I/O only. All logic
 //! lives in `aip_core` so it can be unit-tested without side effects.
@@ -27,6 +27,7 @@ use aip_core::ingest::{
 use aip_core::manifest::PluginManifest;
 use aip_core::mode_apply::{apply_targets, available, is_on_path, Target, ALL_TARGETS};
 use aip_core::modes::{self, resolve};
+use aip_core::openclaw_plugins;
 use aip_core::origins;
 use aip_core::remove::{
     expand_remove_names, list_removable, list_removable_for_remove, no_hosts_attempted,
@@ -42,13 +43,13 @@ use aip_core::store;
 #[command(
     name = "aip",
     version,
-    about = "Install and switch Claude Code / Codex / Grok / Pi / Antigravity plugins per folder.",
+    about = "Install and switch Claude Code / Codex / Grok / Pi / Antigravity / OpenClaw plugins per folder.",
     after_help = "Run with no command to refresh every installed plugin (except .aip-removed) from its last source."
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
-    /// Print each host CLI call (`claude`/`grok`/`agy` plugin enable|disable, or
+    /// Print each host CLI call (`claude`/`grok`/`agy`/`openclaw` plugin enable|disable, or
     /// `pi install|remove`), its exit code, and its output — so failures are
     /// visible instead of silently tolerated.
     #[arg(short = 'v', long, global = true)]
@@ -100,7 +101,7 @@ enum Command {
     Mode {
         /// Plugin selectors (names or 1-based numbers). Omit to enable all store plugins.
         selectors: Vec<String>,
-        /// Restrict to a single agent (`claude`, `grok`, `pi`, or `antigravity`) and pin the
+        /// Restrict to a single agent (`claude`, `grok`, `pi`, `antigravity`, or `openclaw`) and pin the
         /// marker to it. Default: all installed agents.
         #[arg(long)]
         only: Option<String>,
@@ -131,7 +132,7 @@ enum Command {
     /// Diagnose the current project, the .aip-cli store, and each AI agent.
     ///
     /// Reports the active marker/mode for the folder, the plugins held in the
-    /// store, and which plugins each installed agent (claude, grok, pi, antigravity) has
+    /// store, and which plugins each installed agent (claude, grok, pi, antigravity, openclaw) has
     /// enabled — flagging drift, untrusted markers, and plugins missing from the store.
     #[command(visible_alias = "d")]
     Doctor {
@@ -139,7 +140,7 @@ enum Command {
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
-    /// Uninstall plugins from every host (Claude, Codex, Grok, Antigravity, Pi).
+    /// Uninstall plugins from every host (Claude, Codex, Grok, Antigravity, OpenClaw, Pi).
     ///
     /// Pass one or more names (store directory, manifest, or name@marketplace).
     /// Omit names to pick plugins to mark `.aip-removed` (store and, when
@@ -156,7 +157,7 @@ enum Command {
     ///
     /// Omit names to refresh every installed plugin (same as a bare `aip`).
     /// Skips `.aip-removed`. Simpler than `setup <folder>`: recopies store slots
-    /// and refreshes Claude/Codex/Grok/Antigravity. Does not run `make prepare`.
+    /// and refreshes Claude/Codex/Grok/Antigravity/OpenClaw. Does not run `make prepare`.
     /// Also updates skill kits from `setup android|flutter|dart` (global and
     /// every project they were set up in), and pushes the store to the Claude
     /// app marketplace repo from `setup claude-app <git-url>`.
@@ -378,7 +379,7 @@ fn sync_ingested_only(ingested: &[Ingested], verbose: bool) -> Result<()> {
     Ok(())
 }
 
-/// Install/refresh one store plugin on Claude, Codex, Grok, Antigravity and Pi.
+/// Install/refresh one store plugin on Claude, Codex, Grok, Antigravity, OpenClaw and Pi.
 fn sync_ingested(runner: &SystemRunner, home: &Path, store_root: &Path, ingested: &Ingested) {
     let manifest = PluginManifest::read(&ingested.dest)
         .map(|m| m.name)
@@ -478,7 +479,7 @@ fn resolve_targets(only: Option<String>) -> Result<Vec<Target>> {
     match only {
         Some(name) => {
             let t = Target::parse(&name).ok_or_else(|| {
-                anyhow!("unknown agent: {name} (use claude, grok, pi, or antigravity)")
+                anyhow!("unknown agent: {name} (use claude, grok, pi, antigravity, or openclaw)")
             })?;
             if !is_on_path(t.program()) {
                 return Err(anyhow!(
@@ -569,9 +570,10 @@ fn persist_marker(selector: &str, only: Option<String>, dir: PathBuf) -> Result<
             Some(Target::Grok) => MarkerTarget::Grok,
             Some(Target::Pi) => MarkerTarget::Pi,
             Some(Target::Antigravity) => MarkerTarget::Antigravity,
+            Some(Target::OpenClaw) => MarkerTarget::OpenClaw,
             None => {
                 return Err(anyhow!(
-                    "unknown agent: {name} (use claude, grok, pi, or antigravity)"
+                    "unknown agent: {name} (use claude, grok, pi, antigravity, or openclaw)"
                 ))
             }
         }),
@@ -641,6 +643,10 @@ fn sync_plugin_hosts(
         // `agy plugin install` replaces the copy in place, keeping its enabled flag.
         antigravity_plugins::install_plugin(runner, path, path);
     }
+    if is_on_path(openclaw_plugins::PROGRAM) {
+        // Stage agents/*.md as agents/<name>/SKILL.md, then install in place keeping enabled flag.
+        openclaw_plugins::install_plugin(runner, store_root, path, dir_name, path);
+    }
 }
 
 fn kit_env(cwd: PathBuf) -> Result<KitEnv<'static>> {
@@ -654,6 +660,7 @@ fn kit_env(cwd: PathBuf) -> Result<KitEnv<'static>> {
             "pi",
             "grok",
             antigravity_plugins::PROGRAM,
+            openclaw_plugins::PROGRAM,
         ]
         .into_iter()
         .filter(|h| is_on_path(h))

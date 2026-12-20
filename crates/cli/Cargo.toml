@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "aip: install and switch Claude Code / Grok / Antigravity plugins per folder (manual enable)."
+description = "aip: install and switch Claude Code / Grok / Antigravity / OpenClaw plugins per folder (manual enable)."
 
 [[bin]]
 name = "aip"

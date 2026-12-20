@@ -17,6 +17,7 @@ pub fn agent_id(host: &str) -> Option<&'static str> {
         "pi" => Some("pi"),
         "grok" => Some("grok"),
         "agy" => Some("antigravity"),
+        "openclaw" => Some("openclaw"),
         _ => None,
     }
 }

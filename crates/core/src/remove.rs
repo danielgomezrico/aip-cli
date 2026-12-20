@@ -1,4 +1,4 @@
-//! Uninstall a named plugin from every host (Claude, Codex, Grok, Antigravity, Pi).
+//! Uninstall a named plugin from every host (Claude, Codex, Grok, Antigravity, OpenClaw, Pi).
 //!
 //! Resolution and host dispatch, then a gitignored `.aip-removed` in each
 //! matching plugin folder so later `setup` / ingest skip it. Does not delete
@@ -19,7 +19,7 @@ use crate::removed::{is_removed, mark_removed};
 use crate::runner::CommandRunner;
 use crate::runner::Invocation;
 use crate::store::read_plugin_dirs;
-use crate::{antigravity_plugins, grok_plugins};
+use crate::{antigravity_plugins, grok_plugins, openclaw_plugins};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -377,7 +377,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// Full `remove`: Claude/Codex uninstall, then drop their marketplace
-/// registrations, uninstall from Grok / Antigravity / Pi, and clear Codex
+/// registrations, uninstall from Grok / Antigravity / OpenClaw / Pi, and clear Codex
 /// agents — so no host keeps serving a `.aip-removed` plugin.
 pub fn remove_from_hosts_and_registered_agents<R, F>(
     runner: &R,
@@ -437,6 +437,15 @@ where
         let success = runner.run(&inv).map(|o| o.success).unwrap_or(false);
         report.attempts.push(HostAttempt {
             program: antigravity_plugins::PROGRAM,
+            success,
+        });
+    }
+    let openclaw_id = openclaw_plugins::plugin_id(&manifest, &dir_name);
+    if exists(openclaw_plugins::PROGRAM) && openclaw_plugins::is_installed(home, &openclaw_id) {
+        let inv = openclaw_plugins::uninstall_invocation(&openclaw_id, cwd);
+        let success = runner.run(&inv).map(|o| o.success).unwrap_or(false);
+        report.attempts.push(HostAttempt {
+            program: openclaw_plugins::PROGRAM,
             success,
         });
     }
@@ -618,6 +627,7 @@ mod tests {
         let pi_stage = host_stage_dir(&store, Host::Pi, "dev-ops");
         std::fs::create_dir_all(&pi_stage).unwrap();
         std::fs::create_dir_all(antigravity_plugins::plugins_dir(&home).join("dev-ops")).unwrap();
+        std::fs::create_dir_all(openclaw_plugins::extensions_dir(&home).join("dev-ops")).unwrap();
         // Grok lists one registration, then none once uninstalled.
         let mut reads = 0;
         let mut grok = || {
@@ -650,11 +660,12 @@ mod tests {
             "codex plugin marketplace remove dev-ops",
             "grok plugin uninstall dev-ops --confirm",
             "agy plugin uninstall dev-ops",
+            "openclaw plugins uninstall --force dev-ops",
             pi_line.as_str(),
         ];
         assert_eq!(lines, expected);
         let hosts: Vec<_> = report.attempts.iter().map(|a| a.program).collect();
-        assert_eq!(hosts, ["claude", "codex", "grok", "agy", "pi"]);
+        assert_eq!(hosts, ["claude", "codex", "grok", "agy", "openclaw", "pi"]);
         assert!(report.attempts.iter().all(|a| a.success));
     }
 

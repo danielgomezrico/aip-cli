@@ -23,6 +23,7 @@ pub mod manifest;
 pub mod mode_apply;
 pub mod modes;
 pub mod npx_skills;
+pub mod openclaw_plugins;
 pub mod origins;
 pub mod remove;
 pub mod removed;

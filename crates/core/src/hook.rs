@@ -27,6 +27,7 @@ pub enum MarkerTarget {
     Grok,
     Pi,
     Antigravity,
+    OpenClaw,
 }
 
 impl From<MarkerTarget> for Target {
@@ -36,6 +37,7 @@ impl From<MarkerTarget> for Target {
             MarkerTarget::Grok => Target::Grok,
             MarkerTarget::Pi => Target::Pi,
             MarkerTarget::Antigravity => Target::Antigravity,
+            MarkerTarget::OpenClaw => Target::OpenClaw,
         }
     }
 }
@@ -55,6 +57,7 @@ impl Marker {
             Some(MarkerTarget::Claude) => out.push_str("target = \"claude\"\n"),
             Some(MarkerTarget::Pi) => out.push_str("target = \"pi\"\n"),
             Some(MarkerTarget::Antigravity) => out.push_str("target = \"antigravity\"\n"),
+            Some(MarkerTarget::OpenClaw) => out.push_str("target = \"openclaw\"\n"),
             None => {}
         }
         out
@@ -288,6 +291,14 @@ mod tests {
         assert!(body.contains("target = \"antigravity\""));
         let m = Marker::parse(&body).unwrap();
         assert_eq!(Target::from(m.target.unwrap()), Target::Antigravity);
+    }
+
+    #[test]
+    fn marker_openclaw_target_roundtrips() {
+        let body = Marker::render("frontend", Some(MarkerTarget::OpenClaw));
+        assert!(body.contains("target = \"openclaw\""));
+        let m = Marker::parse(&body).unwrap();
+        assert_eq!(Target::from(m.target.unwrap()), Target::OpenClaw);
     }
 
     #[test]

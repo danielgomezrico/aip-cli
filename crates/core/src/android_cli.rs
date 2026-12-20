@@ -16,6 +16,7 @@ pub fn agent_id(host: &str) -> Option<&'static str> {
         "claude" => Some("claude-code"),
         "codex" => Some("codex"),
         "pi" => Some("pi"),
+        "openclaw" => Some("openclaw"),
         _ => None,
     }
 }
@@ -120,6 +121,7 @@ mod tests {
     #[test]
     fn agent_ids_map_hosts() {
         assert_eq!(agent_id("claude"), Some("claude-code"));
+        assert_eq!(agent_id("openclaw"), Some("openclaw"));
         assert_eq!(agent_id("grok"), None);
     }
 }

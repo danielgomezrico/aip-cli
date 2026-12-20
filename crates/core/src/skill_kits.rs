@@ -208,7 +208,7 @@ fn shell_words(line: &str) -> Vec<String> {
 pub struct KitEnv<'a> {
     pub home: PathBuf,
     pub cwd: PathBuf,
-    /// Installed aip-cli host programs (`claude`, `codex`, `pi`, `grok`, `agy`).
+    /// Installed aip-cli host programs (`claude`, `codex`, `pi`, `grok`, `agy`, `openclaw`).
     pub hosts: Vec<String>,
     pub os: &'a str,
     pub arch: &'a str,
